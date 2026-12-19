@@ -1,0 +1,277 @@
+/// Maximum byte length of a PROXY protocol v1 line including CRLF.
+pub const V1_MAX_LEN: u64 = 107
+
+/// Minimum byte length of a PROXY protocol v1 line ("PROXY UNKNOWN\r\n").
+pub const V1_MIN_LEN: u64 = 15
+
+/// Fixed binary prefix length of a PROXY protocol v2 header.
+pub const V2_FIXED_LEN: u64 = 16
+
+/// Standard MSS-safe default maximum header length (576 - 40 = 536 bytes).
+pub const DEFAULT_MAX_HEADER_LEN: u64 = 536
+
+/// Wire maximum length of a PROXY protocol v2 header (16 + 65535 bytes).
+pub const MAX_V2_HEADER_LEN: u64 = 65551
+
+/// Fixed byte length of each UNIX socket path in PROXY protocol v2.
+pub const UNIX_ADDR_LEN: u64 = 108
+
+/// Maximum byte length of PP2_TYPE_UNIQUE_ID per spec §2.2.5.
+pub const MAX_UNIQUE_ID_LEN: u64 = 128
+
+/// Default bound on total decoded TLVs (top-level plus nested SSL sub-TLVs).
+pub const DEFAULT_MAX_TLVS: u64 = 64
+
+/// Registered PROXY protocol v2 TLV type codes (spec §2.2).
+pub const TLV_ALPN: u8 = 0x01
+
+pub const TLV_AUTHORITY: u8 = 0x02
+
+pub const TLV_CRC32C: u8 = 0x03
+
+pub const TLV_NOOP: u8 = 0x04
+
+pub const TLV_UNIQUE_ID: u8 = 0x05
+
+pub const TLV_SSL: u8 = 0x20
+
+pub const TLV_SUBTYPE_SSL_VERSION: u8 = 0x21
+
+pub const TLV_SUBTYPE_SSL_CN: u8 = 0x22
+
+pub const TLV_SUBTYPE_SSL_CIPHER: u8 = 0x23
+
+pub const TLV_SUBTYPE_SSL_SIG_ALG: u8 = 0x24
+
+pub const TLV_SUBTYPE_SSL_KEY_ALG: u8 = 0x25
+
+pub const TLV_SUBTYPE_SSL_GROUP: u8 = 0x26
+
+pub const TLV_SUBTYPE_SSL_SIG_SCHEME: u8 = 0x27
+
+pub const TLV_SUBTYPE_SSL_CLIENT_CERT: u8 = 0x28
+
+pub const TLV_NETNS: u8 = 0x30
+
+/// Reserved PROXY protocol v2 TLV type ranges (spec §2.2.8).
+pub const TLV_MIN_CUSTOM: u8 = 0xe0
+
+pub const TLV_MAX_CUSTOM: u8 = 0xef
+
+pub const TLV_MIN_EXPERIMENT: u8 = 0xf0
+
+pub const TLV_MAX_EXPERIMENT: u8 = 0xf7
+
+pub const TLV_MIN_FUTURE: u8 = 0xf8
+
+pub const TLV_MAX_FUTURE: u8 = 0xff
+
+/// PP2_TYPE_SSL client bitfield flags (spec §2.2.6).
+pub const SSL_CLIENT_TLS: u8 = 0x01
+
+pub const SSL_CLIENT_CERT_CONN: u8 = 0x02
+
+pub const SSL_CLIENT_CERT_SESS: u8 = 0x04
+
+/// PROXY protocol header version.
+pub type Version: key + send = V1 | V2
+
+/// PROXY protocol command.
+pub type Command: key + send = Local | Proxy
+
+/// Address family reported by a PROXY header.
+pub type Family: key + send = Unspec | Inet | Inet6 | Unix
+
+/// Transport protocol reported by a PROXY header.
+pub type Protocol: key + send = UnspecProtocol | Stream | Dgram
+
+/// Decoded source and destination endpoints.
+pub type Addresses: key + send = NoAddresses | IpAddresses(Addr, Addr) | UnixAddresses(Bytes, Bytes)
+
+/// Nested TLV inside a PP2_TYPE_SSL (0x20) TLV.
+pub type SslSubTlv: key + send =
+    SslVersion(String)
+    | SslCn(String)
+    | SslCipher(String)
+    | SslSigAlg(String)
+    | SslKeyAlg(String)
+    | SslGroup(String)
+    | SslSigScheme(String)
+    | SslClientCert(Bytes)
+    | SslUnknown(u8, Bytes)
+
+/// Decoded PP2_TYPE_SSL (0x20) payload.
+pub type SslInfo: key + send {
+    client: u8,
+    verify: u32,
+    sub_tlvs: List[SslSubTlv]
+}
+
+/// Decoded PROXY protocol v2 Type-Length-Value entry.
+pub type Tlv: key + send =
+    Alpn(Bytes)
+    | Authority(String)
+    | Crc32c(u32)
+    | Noop(Bytes)
+    | UniqueId(Bytes)
+    | Ssl(SslInfo)
+    | NetNs(String)
+    | UnknownTlv(u8, Bytes)
+
+/// Unified PROXY protocol v1 and v2 header.
+pub type Header: key + send {
+    version: Version,
+    command: Command,
+    family: Family,
+    protocol: Protocol,
+    addresses: Addresses,
+    tlvs: List[Tlv]
+}
+
+/// Bounds enforced during decoding to prevent oversized headers or TLV floods.
+pub type Limits: key + send {
+    max_header_len: u64,
+    max_tlvs: u64,
+    max_tlv_value_len: u64
+}
+
+/// Structured codec error.
+/// Incomplete(need) reports the minimum additional bytes required before the
+/// header can complete.
+pub type Error: key + send =
+    Incomplete(u64)
+    | InvalidSignature
+    | InvalidVersion
+    | InvalidCommand
+    | InvalidFamily
+    | InvalidProtocol
+    | InvalidAddress
+    | InvalidPort
+    | InvalidLineEnding
+    | Truncated
+    | InvalidTlv
+    | BadCrc32c
+    | LimitExceeded
+
+/// Standard bounded parsing limits (536-byte header, 64 TLVs).
+pub fn default_limits() -> Limits noalloc {
+    Limits(
+        max_header_len: DEFAULT_MAX_HEADER_LEN,
+        max_tlvs: DEFAULT_MAX_TLVS,
+        max_tlv_value_len: DEFAULT_MAX_HEADER_LEN,
+    )
+}
+
+/// Returns the 12-byte PROXY protocol v2 binary signature.
+pub fn v2_signature() -> Bytes {
+    b"\r\n\r\n\x00\r\nQUIT\n"
+}
+
+/// Constructs a v2 LOCAL UNSPEC header (e.g. for health checks).
+pub fn header_local() -> Header {
+    Header(
+        version: V2,
+        command: Local,
+        family: Unspec,
+        protocol: UnspecProtocol,
+        addresses: NoAddresses,
+        tlvs: list.new(),
+    )
+}
+
+/// Constructs a v1 UNKNOWN header.
+pub fn header_v1_unknown() -> Header {
+    Header(
+        version: V1,
+        command: Proxy,
+        family: Unspec,
+        protocol: UnspecProtocol,
+        addresses: NoAddresses,
+        tlvs: list.new(),
+    )
+}
+
+/// Automatically detects PROXY protocol v1 or v2 at the start of input using
+/// default_limits(), returning the decoded Header and exact consumed byte count.
+pub fn parse_header(input: Bytes) -> Result[(Header, u64), Error] {
+    parse_header_with_limits(input, default_limits())
+}
+
+/// Automatically detects PROXY protocol v1 or v2 at the start of input under
+/// explicit bounds, returning the decoded Header and exact consumed byte count.
+pub fn parse_header_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64), Error] {
+    let n = list.len(input)
+    if n == 0 {
+        return Error(Incomplete(V1_MIN_LEN))
+    }
+    let first = input[0]
+    if first == 0x0d {
+        return parse_v2_with_limits(input, limits)
+    }
+    if first == b'P' {
+        return parse_v1_with_limits(input, limits)
+    }
+    Error(InvalidSignature)
+}
+
+/// Encodes a unified Header using its declared version (V1 or V2).
+pub fn encode_header(header: Header) -> Result[Bytes, Error] {
+    match header.version {
+        V1 => encode_v1(header),
+        V2 => encode_v2(header),
+    }
+}
+
+fn push_u16_be(mut out: Bytes, value: u16) {
+    list.push(mut out, int.truncate(value >> 8))
+    list.push(mut out, int.truncate(value))
+}
+
+fn push_u32_be(mut out: Bytes, value: u32) {
+    list.push(mut out, int.truncate(value >> 24))
+    list.push(mut out, int.truncate(value >> 16))
+    list.push(mut out, int.truncate(value >> 8))
+    list.push(mut out, int.truncate(value))
+}
+
+fn push_u64_be(mut out: Bytes, value: u64) {
+    list.push(mut out, int.truncate(value >> 56))
+    list.push(mut out, int.truncate(value >> 48))
+    list.push(mut out, int.truncate(value >> 40))
+    list.push(mut out, int.truncate(value >> 32))
+    list.push(mut out, int.truncate(value >> 24))
+    list.push(mut out, int.truncate(value >> 16))
+    list.push(mut out, int.truncate(value >> 8))
+    list.push(mut out, int.truncate(value))
+}
+
+fn is_ascii_bytes(b: Bytes) -> bool noalloc {
+    let n = list.len(b)
+    for i in 0u64 .. n {
+        if b[i] > 0x7f {
+            return false
+        }
+    }
+    true
+}
+
+fn copy_bytes(b: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(b))
+    list.append(mut out, b)
+    take out
+}
+
+fn bytes_to_utf8_string(b: Bytes) -> Result[String, Error] {
+    let owned = copy_bytes(b)
+    match string.from_utf8(take owned) {
+        Ok(s) => Ok(take s),
+        Error(_) => Error(InvalidTlv),
+    }
+}
+
+fn bytes_to_ascii_string(b: Bytes) -> Result[String, Error] {
+    if !is_ascii_bytes(b) {
+        return Error(InvalidTlv)
+    }
+    bytes_to_utf8_string(b)
+}

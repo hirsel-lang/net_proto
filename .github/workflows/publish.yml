@@ -6,7 +6,7 @@ on:
         description: Member to publish (each member releases on its own version)
         required: true
         type: choice
-        options: [tls12]
+        options: [proxy, tls12]
 
 permissions:
   id-token: write

@@ -1,0 +1,21 @@
+pkg_v1.Package(
+    name: "hirsel.ai/proxy",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some("Pure, bounded HAProxy PROXY protocol v1 and v2 codecs."),
+    topics: Some(["proxy", "haproxy", "proxy-protocol", "network", "codec"]),
+    charge: ChargeV1,
+    sources: [
+        ("proxy.hirsel", "proxy"),
+        ("v1.hirsel", "proxy"),
+        ("v2.hirsel", "proxy"),
+        ("tlv.hirsel", "proxy"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

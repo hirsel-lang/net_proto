@@ -1,0 +1,268 @@
+/// Decodes a PROXY protocol v1 text header at the start of input using
+/// default_limits().
+pub fn parse_v1(input: Bytes) -> Result[(Header, u64), Error] {
+    parse_v1_with_limits(input, default_limits())
+}
+
+/// Decodes a PROXY protocol v1 text header at the start of input under explicit
+/// bounds (capped at V1_MAX_LEN = 107 bytes per spec §2.1).
+pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64), Error] {
+    let max_len = if limits.max_header_len < V1_MAX_LEN {
+        limits.max_header_len
+    } else {
+        V1_MAX_LEN
+    }
+    let n = list.len(input)
+    if n == 0 {
+        return Error(Incomplete(V1_MIN_LEN))
+    }
+    // Check "PROXY " prefix byte-by-byte so non-matching prefixes fail immediately.
+    let prefix = b"PROXY "
+    let prefix_check = if n < 6 {
+        n
+    } else {
+        6u64
+    }
+    for i in 0u64 .. prefix_check {
+        if input[i] != prefix[i] {
+            return Error(InvalidSignature)
+        }
+    }
+    if max_len < V1_MIN_LEN {
+        return Error(LimitExceeded)
+    }
+    if n < 6 {
+        return Error(Incomplete(V1_MIN_LEN - n))
+    }
+    // Scan for strict CRLF within max_len bytes.
+    let scan_limit = if n < max_len {
+        n
+    } else {
+        max_len
+    }
+    let mut found = false
+    let mut line_end: u64 = 0
+    let mut at: u64 = 6
+    while at < scan_limit {
+        let byte = input[at]
+        if byte == 0x0a {
+            return Error(InvalidLineEnding)
+        }
+        if byte == 0x0d {
+            if at + 1 >= max_len {
+                return Error(LimitExceeded)
+            }
+            if at + 1 == n {
+                return Error(Incomplete(1))
+            }
+            if input[at + 1] != 0x0a {
+                return Error(InvalidLineEnding)
+            }
+            line_end = at
+            found = true
+            break
+        }
+        if byte > 0x7f {
+            return Error(InvalidAddress)
+        }
+        at += 1
+    }
+    if !found {
+        if n >= max_len {
+            return Error(LimitExceeded)
+        }
+        // Even if the next byte were CR, CRLF needs two bytes.
+        if n + 1 >= max_len {
+            return Error(LimitExceeded)
+        }
+        let need = if n < V1_MIN_LEN {
+            V1_MIN_LEN - n
+        } else {
+            2u64
+        }
+        return Error(Incomplete(need))
+    }
+    let consumed = line_end + 2
+    let body = list.slice(input, 6, line_end)
+    let body_len = list.len(body)
+    if body_len == 0 {
+        return Error(InvalidProtocol)
+    }
+    // UNKNOWN (short form or with ignored trailing ASCII fields before CRLF).
+    if body_len == 7 && list.starts_with(body, b"UNKNOWN")
+        || body_len >= 8 && list.starts_with(body, b"UNKNOWN ") {
+        let header = Header(
+            version: V1,
+            command: Proxy,
+            family: Unspec,
+            protocol: UnspecProtocol,
+            addresses: NoAddresses,
+            tlvs: list.new(),
+        )
+        return Ok((take header, consumed))
+    }
+    // TCP4 or TCP6 followed by exactly one space and 4 space-separated tokens.
+    let is_v4 = if body_len >= 5 && list.starts_with(body, b"TCP4 ") {
+        true
+    } else if body_len >= 5 && list.starts_with(body, b"TCP6 ") {
+        false
+    } else if body_len == 4
+        && (list.starts_with(body, b"TCP4") || list.starts_with(body, b"TCP6")) {
+        return Error(InvalidAddress)
+    } else {
+        return Error(InvalidProtocol)
+    }
+    let rest = list.slice(body, 5, body_len)
+    let rest_len = list.len(rest)
+    // Locate the 3 single-space separators for: src_ip, dst_ip, src_port, dst_port.
+    let Some(s1) = list.find_byte(rest, 0, rest_len, b' ') else {
+        return Error(InvalidAddress)
+    }
+    let Some(s2) = list.find_byte(rest, s1 + 1, rest_len, b' ') else {
+        return Error(InvalidAddress)
+    }
+    let Some(s3) = list.find_byte(rest, s2 + 1, rest_len, b' ') else {
+        return Error(InvalidPort)
+    }
+    let src_ip_bytes = list.slice(rest, 0, s1)
+    let dst_ip_bytes = list.slice(rest, s1 + 1, s2)
+    let src_port_bytes = list.slice(rest, s2 + 1, s3)
+    let dst_port_bytes = list.slice(rest, s3 + 1, rest_len)
+    let src_ip = parse_v1_ip(src_ip_bytes, is_v4)?
+    let dst_ip = parse_v1_ip(dst_ip_bytes, is_v4)?
+    let src_port = parse_v1_port(src_port_bytes)?
+    let dst_port = parse_v1_port(dst_port_bytes)?
+    let family = if is_v4 {
+        Inet
+    } else {
+        Inet6
+    }
+    let header = Header(
+        version: V1,
+        command: Proxy,
+        family: family,
+        protocol: Stream,
+        addresses: IpAddresses(Addr(ip: src_ip, port: src_port), Addr(ip: dst_ip, port: dst_port)),
+        tlvs: list.new(),
+    )
+    Ok((take header, consumed))
+}
+
+fn parse_v1_ip(token: Bytes, expect_v4: bool) -> Result[Ip, Error] noalloc {
+    if list.len(token) == 0 {
+        return Error(InvalidAddress)
+    }
+    let Some(text) = string.view_utf8(token) else {
+        return Error(InvalidAddress)
+    }
+    let Ok(ip) = std.net.parse_ip(text) else {
+        return Error(InvalidAddress)
+    }
+    if expect_v4 {
+        match ip {
+            V4(_, _, _, _) => Ok(ip),
+            _ => Error(InvalidAddress),
+        }
+    } else {
+        match ip {
+            V6(_, _, _, _, _, _, _, _) => Ok(ip),
+            _ => Error(InvalidAddress),
+        }
+    }
+}
+
+fn parse_v1_port(token: Bytes) -> Result[u16, Error] noalloc {
+    let n = list.len(token)
+    if n == 0 || n > 5 {
+        return Error(InvalidPort)
+    }
+    // Spec §2.1 forbids leading zeroes ("0" is valid, "00" or "080" are not).
+    if n > 1 && token[0] == b'0' {
+        return Error(InvalidPort)
+    }
+    let mut val: u64 = 0
+    for i in 0u64 .. n {
+        let ch = token[i]
+        if ch < b'0' || ch > b'9' {
+            return Error(InvalidPort)
+        }
+        val = val * 10 + int.widen(ch - b'0')
+        if val > 65535 {
+            return Error(InvalidPort)
+        }
+    }
+    Ok(int.truncate(val))
+}
+
+/// Deterministically encodes a PROXY protocol v1 text header terminated by CRLF.
+/// Rejects headers with TLVs, UNIX or datagram endpoints, LOCAL with IP
+/// addresses, or family/address mismatches.
+pub fn encode_v1(header: Header) -> Result[Bytes, Error] {
+    if list.len(header.tlvs) != 0 {
+        return Error(InvalidTlv)
+    }
+    match header.family {
+        Unspec => {
+            if header.protocol != UnspecProtocol {
+                return Error(InvalidProtocol)
+            }
+            match header.addresses {
+                NoAddresses => Ok(b"PROXY UNKNOWN\r\n"),
+                _ => Error(InvalidAddress),
+            }
+        },
+        Unix => Error(InvalidFamily),
+        Inet => {
+            if header.command != Proxy {
+                return Error(InvalidCommand)
+            }
+            if header.protocol != Stream {
+                return Error(InvalidProtocol)
+            }
+            let IpAddresses(src, dst) = header.addresses else {
+                return Error(InvalidAddress)
+            }
+            match (src.ip, dst.ip) {
+                (V4(_, _, _, _), V4(_, _, _, _)) => format_v1_line("TCP4", src, dst),
+                _ => Error(InvalidAddress),
+            }
+        },
+        Inet6 => {
+            if header.command != Proxy {
+                return Error(InvalidCommand)
+            }
+            if header.protocol != Stream {
+                return Error(InvalidProtocol)
+            }
+            let IpAddresses(src, dst) = header.addresses else {
+                return Error(InvalidAddress)
+            }
+            match (src.ip, dst.ip) {
+                (V6(_, _, _, _, _, _, _, _), V6(_, _, _, _, _, _, _, _)) => {
+                    format_v1_line("TCP6", src, dst)
+                },
+                _ => Error(InvalidAddress),
+            }
+        },
+    }
+}
+
+fn format_v1_line(proto: String, src: Addr, dst: Addr) -> Result[Bytes, Error] {
+    let mut line = string.with_capacity(V1_MAX_LEN)
+    string.push(mut line, "PROXY ")
+    string.push(mut line, proto)
+    string.push(mut line, " ")
+    std.net.push_ip(mut line, src.ip)
+    string.push(mut line, " ")
+    std.net.push_ip(mut line, dst.ip)
+    string.push(mut line, " ")
+    string.push(mut line, "\((int.widen(src.port): u64))")
+    string.push(mut line, " ")
+    string.push(mut line, "\((int.widen(dst.port): u64))")
+    string.push(mut line, "\r\n")
+    let out = copy_bytes(string.as_bytes(line))
+    if list.len(out) > V1_MAX_LEN {
+        return Error(LimitExceeded)
+    }
+    Ok(take out)
+}
