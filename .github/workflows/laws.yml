@@ -1,10 +1,10 @@
-name: Network protocol laws
+name: Package laws
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
@@ -18,14 +18,19 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
-      add-paths: |-
-        proxy
-        tls12
       paths: |-
         proxy
         tls12
-      tests: |-
-        proxy
-        tls12
+      required: |-
+        hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
+        hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors
+      floors: '{"proxy":8,"tls12":5}'
+      corpus: |-
+        tls12 --exact hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
+        proxy --exact hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors
+      corpus-required: |-
+        hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
+        hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors
+      corpus-floors: '{"tls12 --exact hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions":1,"proxy --exact hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors":1}'
