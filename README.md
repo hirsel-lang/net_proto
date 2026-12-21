@@ -19,7 +19,7 @@ Run from the workspace root.
 ```sh
 hirsel fmt --check proxy tls12
 hirsel check --workspace .
-hirsel test --workspace . --rerun --test-timeout 180
+hirsel test --workspace . --all --rerun --test-timeout 180
 hirsel pack proxy -o proxy.hpkg
 hirsel pack tls12 -o tls12.hpkg
 hirsel audit --frozen
@@ -29,7 +29,7 @@ On `0.5.x` toolchains, verify `proxy` directly:
 
 ```sh
 hirsel check proxy
-hirsel test proxy --rerun --test-timeout 180
+hirsel test proxy --all --rerun --test-timeout 180
 hirsel pack proxy -o proxy.hpkg
 hirsel audit --frozen
 ```
