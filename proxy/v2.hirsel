@@ -145,18 +145,15 @@ fn decode_unix_path(raw: Bytes) -> Bytes {
     }
 }
 
-// Finalized Castagnoli CRC-32C of four zero bytes (0x00, 0x00, 0x00, 0x00).
-const ZERO4_CRC32C: u32 = 0x48674bc7
-
 /// Computes the Castagnoli CRC-32C checksum over a complete PROXY v2 header
 /// treating the 4-byte checksum value at crc_value_offset as all zeroes.
 pub fn compute_v2_crc32c(header_bytes: Bytes, crc_value_offset: u64) -> Result[u32, Error] noalloc {
     let n = list.len(header_bytes)
-    if crc_value_offset + 4 > n {
+    if crc_value_offset > n || n - crc_value_offset < 4 {
         return Error(Truncated)
     }
     let crc0 = crc32c.update(0, list.slice(header_bytes, 0, crc_value_offset))
-    let crc1 = crc32c.combine(crc0, ZERO4_CRC32C, 4)
+    let crc1 = crc32c.update(crc0, string.as_bytes("\0\0\0\0"))
     Ok(crc32c.update(crc1, list.slice(header_bytes, crc_value_offset + 4, n)))
 }
 

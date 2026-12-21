@@ -296,3 +296,39 @@ fn tls12_server_hello_downgrade_and_fsm() -> Result[(), ()] {
     )
     Ok(())
 }
+
+@test
+fn rfc5246_server_flight_transitions() -> Result[(), ()] {
+    let flight = [
+        tls12.AwaitServerHello,
+        tls12.AwaitCertificate,
+        tls12.AwaitServerKeyExchange,
+        tls12.AwaitServerHelloDone,
+        tls12.AwaitServerCcs,
+        tls12.AwaitServerFinished,
+        tls12.ClientComplete,
+    ]
+    let sequence = [2u8, 11, 12, 14, 255, 20]
+    for i in 0u64 .. 7 {
+        let stage = flight[i]
+        for tag in 0u64 .. 256 {
+            let code: u8 = int.truncate(tag)
+            let expected: Result[tls12.ClientStage12, tls12.Tls12Error] = if code == 0 {
+                Error(RenegotiationForbidden)
+            } else if code == 4 {
+                Error(ResumptionForbidden)
+            } else if i < 6 && i != 4 && code == sequence[i] {
+                Ok(flight[i + 1])
+            } else {
+                Error(UnexpectedMessage)
+            }
+            assert(tls12.client_step(stage, code) == expected)
+        }
+        if i == 4 {
+            assert(tls12.client_ccs(stage) == Ok(tls12.AwaitServerFinished))
+        } else {
+            assert(tls12.client_ccs(stage) == Error(tls12.UnexpectedMessage))
+        }
+    }
+    Ok(())
+}
