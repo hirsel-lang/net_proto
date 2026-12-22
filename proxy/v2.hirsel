@@ -6,6 +6,7 @@ pub fn parse_v2(input: Bytes) -> Result[(Header, u64), Error] {
 
 /// Decodes a PROXY protocol v2 binary header at the start of input under
 /// explicit bounds, verifying CRC32C when present and parsing nested SSL TLVs.
+/// A LOCAL block that does not parse is skipped and yields header_local().
 pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64), Error] {
     let n = list.len(input)
     if n == 0 {
@@ -68,7 +69,7 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
     }
     let body_len_u16: u16 = list.word_be(input, 14)
     let body_len: u64 = int.widen(body_len_u16)
-    if body_len < addr_len || body_len > addr_len && body_len - addr_len < 3 {
+    if command == Proxy && (body_len < addr_len || body_len > addr_len && body_len - addr_len < 3) {
         return Error(Truncated)
     }
     let total_len = V2_FIXED_LEN + body_len
@@ -79,10 +80,19 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
     if n < total_len {
         return Error(Incomplete(total_len - n))
     }
+    if body_len < addr_len {
+        return Ok((header_local(), total_len))
+    }
     let addresses = parse_v2_addresses(input, family)
     let tlv_start = V2_FIXED_LEN + addr_len
     let header_slice = list.slice(input, 0, total_len)
-    let tlvs = parse_tlvs(header_slice, tlv_start, total_len, limits)?
+    let tlvs = match parse_tlvs(header_slice, tlv_start, total_len, limits) {
+        Ok(take parsed) => take parsed,
+        Error(Truncated) | Error(InvalidTlv) if command == Local => {
+            return Ok((header_local(), total_len))
+        },
+        Error(e) => return Error(e),
+    }
     let header = Header(
         version: V2,
         command: command,

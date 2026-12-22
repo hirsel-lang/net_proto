@@ -1,0 +1,267 @@
+// Handshakes recorded by the Go project against an OpenSSL server, from
+// src/crypto/tls/testdata at go1.20.14 and go1.22.12 (which adds the RFC 7627
+// extended master secret). The recording client used an all-zero random and an
+// all-zero X25519 key, so `pre_master` is RFC 7748 X25519(0, server share), computed
+// outside this package.
+const ECDSA_CHAIN: String =
+    "0b00020a0002070002043082020030820162020900b8bf2d47a0d2ebf4300906072a8648ce3d04013045310b3009060355040613024155311330110603550408130a536f6d652d53746174653121301f060355040a1318496e7465726e6574205769646769747320507479204c7464301e170d3132313132323135303633325a170d3232313132303135303633325a3045310b3009060355040613024155311330110603550408130a536f6d652d53746174653121301f060355040a1318496e7465726e6574205769646769747320507479204c746430819b301006072a8648ce3d020106052b81040023038186000400c4a1edbe98f90b4873367ec316561122f23d53c33b4d213dcd6b75e6f6b0dc9adf26c1bcb287f072327cb3642f1c90bcea6823107efee325c0483a69e0286dd33700ef0462dd0da09c706283d881d36431aa9e9731bd96b068c09b23de76643f1a5c7fe9120e5858b65f70dd9bd8ead5d7f5d5ccb9b69f30665b669a20e227e5bffe3b300906072a8648ce3d040103818c0030818802420188a24febe245c5487d1bacf5ed989dae4770c05e1bb62fbdf1b64db76140d311a2ceee0b7e927eff769dc33b7ea53fcefa10e259ec472d7cacda4e970e15a06fd00242014dfcbe67139c2d050ebd3fa38c25c13313830d9406bbd4377af6ec7ac9862eddd711697f857c56defb31782be4c7780daecbbe9e4e3624317b6a0f399512078f2a"
+
+const RSA_CHAIN: String =
+    "0b00025500025200024f3082024b308201b4a003020102020900e8f09d3fe25beaa6300d06092a864886f70d01010b0500301f310b3009060355040a1302476f3110300e06035504031307476f20526f6f74301e170d3136303130313030303030305a170d3235303130313030303030305a301a310b3009060355040a1302476f310b300906035504031302476f30819f300d06092a864886f70d010101050003818d0030818902818100db467d932e12270648bc062821ab7ec4b6a25dfe1e5245887a3647a5080d92425bc281c0be97799840fb4f6d14fd2b138bc2a52e67d8d4099ed62238b74a0b74732bc234f1d193e596d9747bf3589f6c613cc0b041d4d92b2b2423775b1c3bbd755dce2054cfa163871d1e24c4f31d1a508baab61443ed97a77562f414c852d70203010001a38193308190300e0603551d0f0101ff0404030205a0301d0603551d250416301406082b0601050507030106082b06010505070302300c0603551d130101ff0402300030190603551d0e041204109f91161f43433e49a6de6db680d79f60301b0603551d230414301280104813494d137e1631bba301d5acab6e7b30190603551d1104123010820e6578616d706c652e676f6c616e67300d06092a864886f70d01010b0500038181009d30cc402b5b50a061cbbae55358e1ed8328a9581aa938a495a1ac315a1a84663d43d32dd90bf297dfd320643892243a00bccf9c7db74020015faad3166109a276fd13c3cce10c5ceeb18782f16c04ed73bbb343778d0c1cf10fa1d8408361c94c722b9daedb4606064df4c1b33ec0d1bd42d4dbfe3d1360845c21d33be9fae7"
+
+type Recording {
+    name: String,
+    suite: u16,
+    extended: bool,
+    alpn: Option[Bytes],
+    client_hello: String,
+    server_hello: String,
+    chain: String,
+    key_exchange: String,
+    pre_master: String,
+    client_finished: String,
+    server_finished: String,
+    application: String
+}
+
+fn recordings() -> List[Recording] {
+    [
+        Recording(
+            name: "ECDHE-ECDSA-AES-GCM",
+            suite: 0xc02b,
+            extended: false,
+            alpn: None,
+            client_hello: "010000f6030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000032cca9cca8c02bc02fc02cc030c009c013c00ac014009c009d002f0035c012000ac023c027003cc007c01100051303130113020100007b000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff0100010000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "020000550303d49712a8e7bea92d80f0db01490704f4d102db3d4af0af313839d74c1ad37471200fa3761473ff251bef29b35e0b8ffeeea619d3315d2e71ab7458e9d6c59bf493c02b00000dff01000100000b000403000102",
+            chain: ECDSA_CHAIN,
+            key_exchange: "0c0000b303001d20a8151340dff8dc39f0af9053a834a96168c8adbe4f020ed283fd2e35bf8c8e130403008b308188024200bc69df5bec9f17ffe6e52471f62ba588407812eff3dc25a97c89240dc746b2dbae72b42a8787fe7e228fe6d4c47b6114c3043998876f1f54e050160b528ed61e0a024200b74026a8110977ec36e588266d836fe7c3b198c34b83924865318768ee4925ec955982b59392c817d6d91c9960481b1850b4e7dfed751af208e83d939927ef4de3",
+            pre_master: "6e7491aaa61a3c50e3776449d426e1e63ebf599af534d9f093c39195263b267b",
+            client_finished: "000000000000000030f1a94a7e86a15db7db2fc6e2ec3641836675a36c7de76136acf776f88ed881",
+            server_finished: "2c788613dca4b9bfad5045a3d9b3df33a279b11b2512949799076b52c45264ab89408c934ae3ccd9",
+            application: "0000000000000001fa9e8b928cf532e6d41146b4736256f683156fcede2d",
+        ),
+        Recording(
+            name: "ECDHE-ECDSA-AES256-GCM-SHA384",
+            suite: 0xc02c,
+            extended: false,
+            alpn: None,
+            client_hello: "010000f6030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000032cca9cca8c02bc02fc02cc030c009c013c00ac014009c009d002f0035c012000ac023c027003cc007c01100051303130113020100007b000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff0100010000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "020000550303bb8a66ee4442dc59c7a77ba8578e6321f04e31f45c1dd342e5deeb8c783a0101209b8905d6d207388b4c5f6d629f43a0cdd3400f7717ff434a5cb38c83b74bc7e7c02c00000dff01000100000b000403000102",
+            chain: ECDSA_CHAIN,
+            key_exchange: "0c0000b303001d20fd71c13a6aa3696a34f302c51de5db63f4eb974c70bcb34e9d2c2fb2b99dac3f0403008b308188024201bd9dad2437b96055e4ccbc49c3883bedace4428efa8101d9394cf01c7d39a2818ae1170e8d37769637133a1e2efd0d0a3c909d433d06c0b14e073ec39ff243400b024201d6d020ad4809c09b5dc884463b98379b5a914a077968719276dc700f5c447e81c3c63f19f40f6a0baaccbb65e734b5e9672d32981cf6764c9673df21d6e1ea3486",
+            pre_master: "e987e730a831aa56d17ea5b1f73693048150325e90928664fe0a7e9d4635af53",
+            client_finished: "000000000000000027fd98477956f9e80efd18c28f2d3251f719b5ab2f81edb6cf6fb5658181f144",
+            server_finished: "a9b76361575457f0b26058e3dc6ee1403e67b4998fe96b11f11a54bdc1d3b95b011227a40be9ec01",
+            application: "0000000000000001e08a6e625de3db9910d253b6212e7931cf711d34712a",
+        ),
+        Recording(
+            name: "ECDHE-RSA-CHACHA20-POLY1305",
+            suite: 0xcca8,
+            extended: false,
+            alpn: None,
+            client_hello: "010000cc030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000008cca81303130113020100007b000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff0100010000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "0200005503032a76db4bd510f321f24b29a22e7a7d0b86c4af60955b1184278a597fafa027de2002f7dc9b638e2eda48b573818e7613dadd2e172bff18add79df344edb6600e42cca800000dff01000100000b000403000102",
+            chain: RSA_CHAIN,
+            key_exchange: "0c0000a803001d200dc3c2b573da3982e58c180d8d16c2a5e73e39fd2500182516c0a76ec6ddbb0108040080b3bd01aeddb1c82a5d0e666d1eb392f40163590cc162df758f4f195acf2f6379d00631c0606a4fdb7018bd808b309440dd13394fdb2b54a497f7efa5a3fff5143de22d0c0e714abda85948ab065553452aee3e651f47ee8de3f64e2eb14cd0af5015025e84fe76d5f3c5fb2a9144f09232eeeaa026775c948824e32f75e3fdb7",
+            pre_master: "f9004a36ee12fde2c9e488ea5d328937f5ca37d01f75e05d2d6bba8f8776e655",
+            client_finished: "0b58feb563ac28f834d6721aa3ec269170078d6a3a3b3a945ea3fa6e923a1565",
+            server_finished: "01fae12f29eef6d4e822b6e08f823781831b034d5f0080cbeb9a3a01c7aae99a",
+            application: "436ae8f2caf94f3c6dff5ef319ebee961cd868c55386",
+        ),
+        Recording(
+            name: "ECDHE-ECDSA-AES-GCM",
+            suite: 0xc02b,
+            extended: true,
+            alpn: None,
+            client_hello: "010000fa030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000032cca9cca8c02bc02fc02cc030c009c013c00ac014009c009d002f0035c012000ac023c027003cc007c01100051303130113020100007f000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff010001000017000000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "020000590303d8ac8aae138ae42dacc0a1a3d5325bca185a732283d076395c4840b03a75875d20fda3fdb432cc0554aa59cc76817b29c3bcc632c0a952fcea08512013e3e48e68c02b000011ff01000100000b00040300010200170000",
+            chain: ECDSA_CHAIN,
+            key_exchange: "0c0000b303001d201be574f72a8e867d325b99f7e02d0d96a738596cd9507c8aa22a0676851f777b0403008b3081880242019e35d1fcb81697b67bc46e16a9de5c9078a6d878be3898ba50bc88bbf015306229964315a77e93d43a8c2c24a57be351ebefd4169bd7c2c3b11054fe265505a779024201ca62106db0be85cf3defa12f9a04b96b1decbffc4e7781b270509826b4895fa9d8631a5479f239838857a025cca636fa31c145c58d04834289a415c33e61711c53",
+            pre_master: "b97e4eda0d21ced5a29abdc2a99d943934813d74774c6c52fc7ff6584b477605",
+            client_finished: "00000000000000004f2816519ee701d25c25d7bb424cfcd9dcd77f2b6c5e0363ce19ae92b8c14620",
+            server_finished: "31c57ae849523d85b0c47d82fa08a384a9588a058c9a7c6c4e29fd4653062709d238f57c5cfbba6b",
+            application: "0000000000000001df67c1b4dd34b232eab4001bb967600391bf170ddddc",
+        ),
+        Recording(
+            name: "ECDHE-ECDSA-AES256-GCM-SHA384",
+            suite: 0xc02c,
+            extended: true,
+            alpn: None,
+            client_hello: "010000fa030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000032cca9cca8c02bc02fc02cc030c009c013c00ac014009c009d002f0035c012000ac023c027003cc007c01100051303130113020100007f000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff010001000017000000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "02000059030399433d42935a7a04307451613615dfefa726efb87687357a8875839e0d2cd43d201f2999ea71f7c3c4683e7f587a07c72da338478dc9ed05b48ee7b6855da1626bc02c000011ff01000100000b00040300010200170000",
+            chain: ECDSA_CHAIN,
+            key_exchange: "0c0000b103001d20fb11a5851655f909564a4cf7c8a1fd57e34d1eb578df7ab1020c426080f94b6e0403008930818602414d4a3c11e17233713877524dd878ee23f9f30020760419b24c28349d22b73e1d358f93ab6609c47a8e8c5afcae1dc7ba2e36eae70b43ae03e3ec6bf7812e22e5f002413995225fb01a5c13a0c50847a7519cfa15329584958f2fed3819bbb52bac3990a14cb52049cd87179defb4c3220556237dbc6ad6aed9e550656c8bdf4b2e6de9e3",
+            pre_master: "c61543658e135248b3ba41b61d0131c1f8511c491b17938105bd7a2d5cf7414e",
+            client_finished: "0000000000000000efcc31f9de5868c96ac7c43e601f4ef9bf2787b017ed8317a045b7a9d895b651",
+            server_finished: "61eb42a7106f1aef4de54ddf75cb8e59f806e0f9eed1a9117b899762b976d18eebee30dd0f60b1e1",
+            application: "0000000000000001fb3266d6d5e152318d634f5ca0acb5f364dc40f5935a",
+        ),
+        Recording(
+            name: "ECDHE-RSA-CHACHA20-POLY1305",
+            suite: 0xcca8,
+            extended: true,
+            alpn: None,
+            client_hello: "010000d0030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000008cca81303130113020100007f000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff010001000017000000120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "020000590303fa07a12e8144c872445b8621612f3e37920fd57fd30b119a5fd940db25e42dda20110fba988bfd6f93c7050869d6c5bcef3e2bb89810f6bc577281a9c0961ea4d2cca8000011ff01000100000b00040300010200170000",
+            chain: RSA_CHAIN,
+            key_exchange: "0c0000a803001d20c74c84aa9dbe0abb72d2bc7673599b07e16f9425e7137a4ca58df9ab9d30d04c08040080884deae283d7b650fb22e0a932878ecfe33d94bc0799c3b7539df60c8077f7965039eb85339e177214f73fe6c29b94bbbc26b9c6681f2a19d640f58b85a48dc82996bfd1e115f7f87566420045d3ff4deff7ad7bb5003e9f08b8ce87dfd9fa79b9d1a4a3a7ad0b2bfc65c251dc8c29853192f9b3dd1aa1f1f09c219da06e49ff",
+            pre_master: "99dd16d32ecc12f91a877e34c72cb3fdcc7fb7ea4ad5b8a00f54ef3ebaf02941",
+            client_finished: "61fcdce1f7bf7b90e4af71032210796dd9e9aa1d608e40d11e3a94ca7886ade6",
+            server_finished: "39eec61cd9833ed3bf8ac33dbb0a277a9584ef82e1806b25bf68dc586321807d",
+            application: "e675bbfe461a4c754136eba931d959749d7576db0094",
+        ),
+        Recording(
+            name: "ALPN",
+            suite: 0xcca8,
+            extended: true,
+            alpn: Some(b"proto1"),
+            client_hello: "0100010e030300000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000032cca9cca8c02bc02fc02cc030c009c013c00ac014009c009d002f0035c012000ac023c027003cc007c011000513031301130201000093000500050100000000000a000a0008001d001700180019000b00020100000d001a0018080404030807080508060401050106010503060302010203ff010001000017000000100010000e0670726f746f320670726f746f3100120000002b0009080304030303020301003300260024001d00202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74",
+            server_hello: "020000660303a88a7d2cf6d0440a7b1626e5aa6e4b787cff7f078648cc3add739594d275d887206d0b3aa371b9504ec7ad33048a9cd8714893ecaedbad5f79d57c65333706730ecca800001eff01000100000b0004030001020010000900070670726f746f3100170000",
+            chain: RSA_CHAIN,
+            key_exchange: "0c0000a803001d20fe7c30dab37eb9f5749fc25a3b2ea4c4fe98501d14ea31f0ffd990884277f6180804008070971de4fb40deb59acc6a636386b49155c4adb72fa28f4f282286dfec2f7cd283b7289c22e7737451f01e2050d5f13c1565d9cb7f4e821141f8c62a23edb5b4cf2d02e28e8be888bb8c631e9c3744c389cfea684b81730e5782c9dcabf30c63cef6c33aa3dadfbea7104a27e1bdb38847a20d0203173c6c7f6e0426751ca03e",
+            pre_master: "9d8d6eafa510a7980dcbc68d166d5d219432348966e4cdab5690d2308cea005d",
+            client_finished: "a068d55a22134216b213f499a15cf73822a18be06bc27ef9e5a0ef79ce5a74d1",
+            server_finished: "dda3ff04654b4977b688abf331073d2e30ecb3e11f180fefa92d321fe6b9713f",
+            application: "547a06576b66e093f8f57aab1ad1f4539147e85c1115",
+        ),
+    ]
+}
+
+fn body(message: Bytes) -> Bytes {
+    clone(list.slice(message, 4, list.len(message)))
+}
+
+fn digest(suite: u16, transcript: Bytes) -> Bytes {
+    let spec = option.unwrap(tls12.suite_spec(suite))
+    let mut out: Bytes = list.new()
+    if spec.hash == tls12.Sha384 {
+        for b in std.sha384.hash(transcript) {
+            list.push(mut out, b)
+        }
+    } else {
+        for b in std.sha256.hash(transcript) {
+            list.push(mut out, b)
+        }
+    }
+    take out
+}
+
+fn open_record(
+    suite: u16,
+    key: Bytes,
+    iv: Bytes,
+    seq: u64,
+    kind: u8,
+    record: Bytes,
+) -> Result[Bytes, String] {
+    let part = tls12.split_encrypted_record(suite, record) ?=> |_| "record framing"
+    let aad = tls12.record_aad(seq, kind, part.plaintext_len) ?=> |_| "record size"
+    if suite == 0xcca8 {
+        let nonce = tls12.chacha_nonce(iv, seq) ?=> |_| "nonce"
+        return Ok(
+            std.tls_aead.chacha20_poly1305_open(key, nonce, aad, part.ciphertext)
+                ?=> |_| "record authentication",
+        )
+    }
+    let nonce = tls12.gcm_nonce(iv, part.explicit_nonce) ?=> |_| "nonce"
+    Ok(std.tls_aead.aes_gcm_open(key, nonce, aad, part.ciphertext) ?=> |_| "record authentication")
+}
+
+@test
+fn openssl_recorded_handshakes() -> Result[(), String] {
+    for r in recordings() {
+        replay(r)?
+    }
+    Ok(())
+}
+
+fn replay(r: Recording) -> Result[(), String] {
+    let zero = repeat_byte(0, 32)
+    let server_hello = from_hex(r.server_hello)
+    let chain = from_hex(r.chain)
+    let key_exchange = from_hex(r.key_exchange)
+    let hello = tls12.decode_server_hello(
+        body(server_hello),
+        tls12.offered_suites(),
+        [b"proto1", b"proto2"],
+        false,
+    )
+        ?=> |_| "ServerHello"
+    if hello.suite != r.suite
+        || hello.extended_master_secret != r.extended
+        || !hello.secure_renegotiation
+        || hello.alpn != r.alpn {
+        return Error("negotiated \(r.name)")
+    }
+    let certs = tls12.decode_certificate(body(chain)) ?=> |_| "Certificate"
+    let ske = tls12.decode_server_key_exchange(body(key_exchange)) ?=> |_| "ServerKeyExchange"
+    if list.len(certs) != 1 || ske.group != 29 {
+        return Error("server flight \(r.name)")
+    }
+    // The recorded certificates hold a P-521 key and a 1024-bit RSA key. This package
+    // trusts neither, however valid the signature.
+    if tls12.verify_server_key_exchange(r.suite, certs[0], zero, hello.random, ske) {
+        return Error("weak or unsupported key \(r.name)")
+    }
+    let mut transcript = from_hex(r.client_hello)
+    for part in [take server_hello, take chain, take key_exchange, b"\x0e\x00\x00\x00"] {
+        list.append(mut transcript, part)
+    }
+    list.append(
+        mut transcript,
+        from_hex("10000021202fe57da347cd62431528daac5fbb290730fff684afc4cfc2ed90995f58cb3b74"),
+    )
+    let session = if r.extended {
+        Some(digest(r.suite, transcript))
+    } else {
+        None
+    }
+    let master = tls12.derive_master_secret(
+        r.suite,
+        from_hex(r.pre_master),
+        zero,
+        hello.random,
+        session,
+    )
+        ?=> |_| "master secret"
+    let keys = tls12.derive_key_block(r.suite, master, zero, hello.random) ?=> |_| "key block"
+    let client = open_record(
+        r.suite,
+        keys.client_write_key,
+        keys.client_write_iv,
+        0,
+        22,
+        from_hex(r.client_finished),
+    )?
+    let hash = digest(r.suite, transcript)
+    if tls12.verify_finished(r.suite, master, true, hash, body(client)) != Ok(()) {
+        return Error("client Finished \(r.name)")
+    }
+    list.append(mut transcript, client)
+    let server = open_record(
+        r.suite,
+        keys.server_write_key,
+        keys.server_write_iv,
+        0,
+        22,
+        from_hex(r.server_finished),
+    )?
+    let last = digest(r.suite, transcript)
+    if tls12.verify_finished(r.suite, master, false, last, body(server)) != Ok(())
+        || tls12.verify_finished(r.suite, master, true, last, body(server)) == Ok(())
+        || tls12.verify_finished(r.suite, master, false, hash, body(server)) == Ok(()) {
+        return Error("server Finished \(r.name)")
+    }
+    let application = open_record(
+        r.suite,
+        keys.client_write_key,
+        keys.client_write_iv,
+        1,
+        23,
+        from_hex(r.application),
+    )?
+    if application != b"hello\n" {
+        return Error("application data \(r.name)")
+    }
+    Ok(())
+}

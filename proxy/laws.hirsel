@@ -690,10 +690,6 @@ fn v2_malformed_and_security_vectors() -> Result[(), ()] {
             == Error(proxy.Truncated),
     )
     assert(
-        proxy.parse_header(b"\r\n\r\n\x00\r\nQUIT\n\x20\x00\x00\x03\x01\x00\x01")
-            == Error(proxy.Truncated),
-    )
-    assert(
         proxy.parse_header(b"\r\n\r\n\x00\r\nQUIT\n\x21\x00\x00\x04\x01\x00\x00\x00")
             == Error(proxy.Truncated),
     )
@@ -785,6 +781,98 @@ fn v2_malformed_and_security_vectors() -> Result[(), ()] {
     let val_cap = proxy.Limits(max_header_len: 536, max_tlvs: 16, max_tlv_value_len: 2)
     let val3 = concat_bytes(make_v2_prefix(0x21, 0x00, 6), b"\x01\x00\x03abc")
     assert(proxy.parse_header_with_limits(val3, val_cap) == Error(proxy.LimitExceeded))
+    Ok(())
+}
+
+// The rows of go-proxyproto TestParseV2LocalAddressBlock, then blocks that cannot
+// parse. The specification has receivers accept LOCAL and skip its block.
+@test
+fn v2_local_blocks_are_accepted_or_skipped() -> Result[(), ()] {
+    let tlv = b"\x01\x00\x01\xaa"
+    let zeros = repeat_byte(0, 12)
+    let decoded: List[
+        (u8, Bytes, u64, bool),
+    ] = [
+        (0x00, b"", 0, false),
+        (0x00, clone(tlv), 1, false),
+        (0x11, clone(zeros), 0, true),
+        (0x12, clone(zeros), 0, true),
+        (0x11, concat_bytes(zeros, tlv), 1, true),
+    ]
+    for (transport, block, tlvs, addressed) in decoded {
+        let packet = concat_bytes(
+            make_v2_prefix(0x20, transport, int.truncate(list.len(block))),
+            block,
+        )
+        let Ok((h, n)) = proxy.parse_header(packet) else {
+            return Error(())
+        }
+        assert(h.command == proxy.Local && n == 16 + list.len(block))
+        assert(list.len(h.tlvs) == tlvs && (h.addresses != proxy.NoAddresses) == addressed)
+        assert(tlvs == 0 || h.tlvs[0] == proxy.Alpn(b"\xaa"))
+    }
+    let skipped: List[
+        (u8, Bytes),
+    ] = [
+        (0x11, b""),
+        (0x11, concat_bytes(tlv, repeat_byte(0, 7))),
+        (0x21, clone(zeros)),
+        (0x31, clone(zeros)),
+        (0x11, concat_bytes(zeros, b"\x01")),
+        (0x11, concat_bytes(zeros, b"\x01\x00\x02a")),
+        (0x00, b"\x01\x00\x01"),
+        (0x00, b"\x02\x00\x02\xff\xfe"),
+    ]
+    for (transport, block) in skipped {
+        let length: u16 = int.truncate(list.len(block))
+        let packet = concat_bytes(make_v2_prefix(0x20, transport, length), block)
+        let followed = concat_bytes(packet, b"GET /")
+        assert(proxy.parse_header(followed) == Ok((proxy.header_local(), list.len(packet))))
+        for end in 16u64 .. list.len(packet) {
+            assert(
+                proxy.parse_header(list.slice(packet, 0, end))
+                    == Error(proxy.Incomplete(list.len(packet) - end)),
+            )
+        }
+        let Error(
+            _,
+        ) = proxy.parse_header(concat_bytes(make_v2_prefix(0x21, transport, length), block)) else {
+            return Error(())
+        }
+    }
+    let bad_crc = b"\x03\x00\x04\x00\x00\x00\x00"
+    assert(
+        proxy.parse_header(concat_bytes(make_v2_prefix(0x20, 0x00, 7), bad_crc))
+            == Error(proxy.BadCrc32c),
+    )
+    assert(proxy.parse_header(make_v2_prefix(0x20, 0x11, 521)) == Error(proxy.LimitExceeded))
+    Ok(())
+}
+
+// go-proxyproto TestV2UndefinedTransportRejected.
+@test
+fn v2_undefined_transports_are_refused() -> Result[(), ()] {
+    for value in 0u64 .. 256 {
+        let transport: u8 = int.truncate(value)
+        let (defined, length) = match transport {
+            0x00 => (true, 0u64),
+            0x11 | 0x12 => (true, 12),
+            0x21 | 0x22 => (true, 36),
+            0x31 | 0x32 => (true, 216),
+            _ => (false, 216),
+        }
+        for command in [0x20u8, 0x21u8] {
+            let packet = concat_bytes(
+                make_v2_prefix(command, transport, int.truncate(length)),
+                repeat_byte(0, length),
+            )
+            match proxy.parse_header(packet) {
+                Ok(_) => assert(defined),
+                Error(InvalidFamily) | Error(InvalidProtocol) => assert(!defined),
+                Error(_) => return Error(()),
+            }
+        }
+    }
     Ok(())
 }
 

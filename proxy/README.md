@@ -18,6 +18,8 @@ granted authority.
   `encode_v2_with_crc32c`, `compute_v2_crc32c` for `LOCAL` and `PROXY`
   commands, `UNSPEC` / `INET` / `INET6` / `UNIX` (108-byte paths, POSIX and
   Linux abstract sockets) address families, and `STREAM` / `DGRAM` protocols.
+  A `LOCAL` header whose address block or TLVs do not parse is skipped and
+  decodes as `header_local()`. Its limits and any CRC32C are still enforced.
 - **TLVs and nested SSL sub-TLVs:** `ALPN`, `AUTHORITY`, `CRC32C` (verified on
   decode and automatically computed on encode), `NOOP`, `UNIQUE_ID` (bounded to
   128 bytes), `SSL` (client flags, verify status, and nested `VERSION`, `CN`,
