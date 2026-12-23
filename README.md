@@ -8,9 +8,8 @@ depend only on `std@1`:
   paths, Castagnoli CRC-32C verification/computation, and typed TLV + nested
   SSL sub-TLV support. Builds and tests on `hirsel 0.5.1-pre` and current main.
 - [hirsel.ai/tls12](tls12/) — TLS 1.2 client handshake, key schedule and record
-  framing. Requires a current Hirsel main build (the published 0.5.x toolchains
-  lack `std.tls_handshake`, `std.tls_record` and several signature verification
-  functions).
+  framing. Needs Hirsel 0.6.0 or later, for `std.tls_handshake` and
+  `std.tls_record`.
 
 ## Verification
 
