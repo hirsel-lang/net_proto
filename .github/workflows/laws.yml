@@ -26,8 +26,10 @@ jobs:
         proxy
         tls12
       required: |-
+        hirsel.ai/proxy@1/laws/adversarial_wire_fuzzing_and_malformed_inputs
         hirsel.ai/proxy@1/laws/auto_detect_and_incremental_streaming
         hirsel.ai/proxy@1/laws/encode_validation_and_round_trip_laws
+        hirsel.ai/proxy@1/laws/exhaustive_and_randomized_round_trip_laws
         hirsel.ai/proxy@1/laws/v1_malformed_and_security_vectors
         hirsel.ai/proxy@1/laws/v1_valid_vectors_and_boundaries
         hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors
@@ -42,7 +44,7 @@ jobs:
         hirsel.ai/tls12@1/laws/tls12_prf_kat_sha256_and_sha384
         hirsel.ai/tls12@1/laws/tls12_record_aad_nonces_and_policy
         hirsel.ai/tls12@1/laws/tls12_server_hello_downgrade_and_fsm
-      floors: '{"proxy":10,"tls12":6}'
+      floors: '{"proxy":12,"tls12":6}'
       corpus: |-
         tls12 --exact hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
         proxy --exact hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors

@@ -1,12 +1,12 @@
 /// Decodes a PROXY protocol v1 text header at the start of input using
 /// default_limits().
-pub fn parse_v1(input: Bytes) -> Result[(Header, u64), Error] {
+pub fn parse_v1(input: Bytes) -> Result[(V1Endpoint, u64), Error] {
     parse_v1_with_limits(input, default_limits())
 }
 
 /// Decodes a PROXY protocol v1 text header at the start of input under explicit
 /// bounds (capped at V1_MAX_LEN = 107 bytes per spec §2.1).
-pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64), Error] {
+pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(V1Endpoint, u64), Error] {
     let max_len = if limits.max_header_len < V1_MAX_LEN {
         limits.max_header_len
     } else {
@@ -91,15 +91,7 @@ pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
     // UNKNOWN (short form or with ignored trailing ASCII fields before CRLF).
     if body_len == 7 && list.starts_with(body, b"UNKNOWN")
         || body_len >= 8 && list.starts_with(body, b"UNKNOWN ") {
-        let header = Header(
-            version: V1,
-            command: Proxy,
-            family: Unspec,
-            protocol: UnspecProtocol,
-            addresses: NoAddresses,
-            tlvs: list.new(),
-        )
-        return Ok((take header, consumed))
+        return Ok((V1Unknown, consumed))
     }
     // TCP4 or TCP6 followed by exactly one space and 4 space-separated tokens.
     let is_v4 = if body_len >= 5 && list.starts_with(body, b"TCP4 ") {
@@ -128,27 +120,49 @@ pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
     let dst_ip_bytes = list.slice(rest, s1 + 1, s2)
     let src_port_bytes = list.slice(rest, s2 + 1, s3)
     let dst_port_bytes = list.slice(rest, s3 + 1, rest_len)
-    let src_ip = parse_v1_ip(src_ip_bytes, is_v4)?
-    let dst_ip = parse_v1_ip(dst_ip_bytes, is_v4)?
+    if is_v4 {
+        let (sa, sb, sc, sd) = parse_v1_ip4(src_ip_bytes)?
+        let (da, db, dc, dd) = parse_v1_ip4(dst_ip_bytes)?
+        let src_port = parse_v1_port(src_port_bytes)?
+        let dst_port = parse_v1_port(dst_port_bytes)?
+        let endpoint = V1Tcp4(Ip4Pair(
+            src: Ip4Addr(a: sa, b: sb, c: sc, d: sd, port: src_port),
+            dst: Ip4Addr(a: da, b: db, c: dc, d: dd, port: dst_port),
+        ))
+        return Ok((endpoint, consumed))
+    }
+    let (s0, s1, s2, s3, s4, s5, s6, s7) = parse_v1_ip6(src_ip_bytes)?
+    let (d0, d1, d2, d3, d4, d5, d6, d7) = parse_v1_ip6(dst_ip_bytes)?
     let src_port = parse_v1_port(src_port_bytes)?
     let dst_port = parse_v1_port(dst_port_bytes)?
-    let family = if is_v4 {
-        Inet
-    } else {
-        Inet6
-    }
-    let header = Header(
-        version: V1,
-        command: Proxy,
-        family: family,
-        protocol: Stream,
-        addresses: IpAddresses(Addr(ip: src_ip, port: src_port), Addr(ip: dst_ip, port: dst_port)),
-        tlvs: list.new(),
-    )
-    Ok((take header, consumed))
+    let endpoint = V1Tcp6(Ip6Pair(
+        src: Ip6Addr(
+            s0: s0,
+            s1: s1,
+            s2: s2,
+            s3: s3,
+            s4: s4,
+            s5: s5,
+            s6: s6,
+            s7: s7,
+            port: src_port,
+        ),
+        dst: Ip6Addr(
+            s0: d0,
+            s1: d1,
+            s2: d2,
+            s3: d3,
+            s4: d4,
+            s5: d5,
+            s6: d6,
+            s7: d7,
+            port: dst_port,
+        ),
+    ))
+    Ok((endpoint, consumed))
 }
 
-fn parse_v1_ip(token: Bytes, expect_v4: bool) -> Result[Ip, Error] noalloc {
+fn parse_v1_ip4(token: Bytes) -> Result[(u8, u8, u8, u8), Error] noalloc {
     if list.len(token) == 0 {
         return Error(InvalidAddress)
     }
@@ -158,16 +172,25 @@ fn parse_v1_ip(token: Bytes, expect_v4: bool) -> Result[Ip, Error] noalloc {
     let Ok(ip) = std.net.parse_ip(text) else {
         return Error(InvalidAddress)
     }
-    if expect_v4 {
-        match ip {
-            V4(_, _, _, _) => Ok(ip),
-            _ => Error(InvalidAddress),
-        }
-    } else {
-        match ip {
-            V6(_, _, _, _, _, _, _, _) => Ok(ip),
-            _ => Error(InvalidAddress),
-        }
+    match ip {
+        V4(a, b, c, d) => Ok((a, b, c, d)),
+        _ => Error(InvalidAddress),
+    }
+}
+
+fn parse_v1_ip6(token: Bytes) -> Result[(u16, u16, u16, u16, u16, u16, u16, u16), Error] noalloc {
+    if list.len(token) == 0 {
+        return Error(InvalidAddress)
+    }
+    let Some(text) = string.view_utf8(token) else {
+        return Error(InvalidAddress)
+    }
+    let Ok(ip) = std.net.parse_ip(text) else {
+        return Error(InvalidAddress)
+    }
+    match ip {
+        V6(s0, s1, s2, s3, s4, s5, s6, s7) => Ok((s0, s1, s2, s3, s4, s5, s6, s7)),
+        _ => Error(InvalidAddress),
     }
 }
 
@@ -182,60 +205,18 @@ fn parse_v1_port(token: Bytes) -> Result[u16, Error] noalloc {
     Ok(int.truncate(val))
 }
 
-/// Deterministically encodes a PROXY protocol v1 text header terminated by CRLF.
-/// Rejects headers with TLVs, UNIX or datagram endpoints, LOCAL with IP
-/// addresses, or family/address mismatches.
-pub fn encode_v1(header: Header) -> Result[Bytes, Error] {
-    if list.len(header.tlvs) != 0 {
-        return Error(InvalidTlv)
-    }
-    match header.family {
-        Unspec => {
-            if header.protocol != UnspecProtocol {
-                return Error(InvalidProtocol)
-            }
-            match header.addresses {
-                NoAddresses => Ok(b"PROXY UNKNOWN\r\n"),
-                _ => Error(InvalidAddress),
-            }
-        },
-        Unix => Error(InvalidFamily),
-        Inet => {
-            if header.command != Proxy {
-                return Error(InvalidCommand)
-            }
-            if header.protocol != Stream {
-                return Error(InvalidProtocol)
-            }
-            let IpAddresses(src, dst) = header.addresses else {
-                return Error(InvalidAddress)
-            }
-            match (src.ip, dst.ip) {
-                (V4(_, _, _, _), V4(_, _, _, _)) => format_v1_line("TCP4", src, dst),
-                _ => Error(InvalidAddress),
-            }
-        },
-        Inet6 => {
-            if header.command != Proxy {
-                return Error(InvalidCommand)
-            }
-            if header.protocol != Stream {
-                return Error(InvalidProtocol)
-            }
-            let IpAddresses(src, dst) = header.addresses else {
-                return Error(InvalidAddress)
-            }
-            match (src.ip, dst.ip) {
-                (V6(_, _, _, _, _, _, _, _), V6(_, _, _, _, _, _, _, _)) => {
-                    format_v1_line("TCP6", src, dst)
-                },
-                _ => Error(InvalidAddress),
-            }
-        },
+/// Deterministically and infallibly encodes a PROXY protocol v1 text header
+/// terminated by CRLF. Every representable V1Endpoint produces a valid line
+/// of at most V1_MAX_LEN (107) bytes.
+pub fn encode_v1(endpoint: V1Endpoint) -> Bytes {
+    match endpoint {
+        V1Unknown => b"PROXY UNKNOWN\r\n",
+        V1Tcp4(pair) => format_v1_line("TCP4", ip4_to_addr(pair.src), ip4_to_addr(pair.dst)),
+        V1Tcp6(pair) => format_v1_line("TCP6", ip6_to_addr(pair.src), ip6_to_addr(pair.dst)),
     }
 }
 
-fn format_v1_line(proto: String, src: Addr, dst: Addr) -> Result[Bytes, Error] {
+fn format_v1_line(proto: String, src: Addr, dst: Addr) -> Bytes {
     let mut line = string.with_capacity(V1_MAX_LEN)
     string.push(mut line, "PROXY ")
     string.push(mut line, proto)
@@ -248,9 +229,5 @@ fn format_v1_line(proto: String, src: Addr, dst: Addr) -> Result[Bytes, Error] {
     string.push(mut line, " ")
     string.push(mut line, "\((int.widen(dst.port): u64))")
     string.push(mut line, "\r\n")
-    let out = clone(string.as_bytes(line))
-    if list.len(out) > V1_MAX_LEN {
-        return Error(LimitExceeded)
-    }
-    Ok(take out)
+    clone(string.as_bytes(line))
 }

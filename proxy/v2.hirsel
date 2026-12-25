@@ -1,13 +1,13 @@
 /// Decodes a PROXY protocol v2 binary header at the start of input using
 /// default_limits().
-pub fn parse_v2(input: Bytes) -> Result[(Header, u64), Error] {
+pub fn parse_v2(input: Bytes) -> Result[(V2Header, u64), Error] {
     parse_v2_with_limits(input, default_limits())
 }
 
 /// Decodes a PROXY protocol v2 binary header at the start of input under
 /// explicit bounds, verifying CRC32C when present and parsing nested SSL TLVs.
-/// A LOCAL block that does not parse is skipped and yields header_local().
-pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64), Error] {
+/// A LOCAL block that does not parse is skipped and yields v2_local().
+pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error] {
     let n = list.len(input)
     if n == 0 {
         return Error(Incomplete(V2_FIXED_LEN))
@@ -44,28 +44,16 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
         _ => return Error(InvalidCommand),
     }
     let fam_proto = input[13]
-    let family: Family = match fam_proto & 0xf0 {
-        0x00 => Unspec,
-        0x10 => Inet,
-        0x20 => Inet6,
-        0x30 => Unix,
-        _ => return Error(InvalidFamily),
-    }
-    let protocol: Protocol = match fam_proto & 0x0f {
-        0x00 => UnspecProtocol,
-        0x01 => Stream,
-        0x02 => Dgram,
-        _ => return Error(InvalidProtocol),
+    if (fam_proto & 0xf0) > 0x30 {
+        return Error(InvalidFamily)
     }
     // Spec §2.2 defines only 0x00, 0x11, 0x12, 0x21, 0x22, 0x31, 0x32.
-    if (family == Unspec) != (protocol == UnspecProtocol) {
-        return Error(InvalidProtocol)
-    }
-    let addr_len: u64 = match family {
-        Unspec => 0,
-        Inet => 12,
-        Inet6 => 36,
-        Unix => 216,
+    let addr_len: u64 = match fam_proto {
+        0x00 => 0,
+        0x11 | 0x12 => 12,
+        0x21 | 0x22 => 36,
+        0x31 | 0x32 => 216,
+        _ => return Error(InvalidProtocol),
     }
     let body_len_u16: u16 = list.word_be(input, 14)
     let body_len: u64 = int.widen(body_len_u16)
@@ -81,55 +69,86 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(Header, u64
         return Error(Incomplete(total_len - n))
     }
     if body_len < addr_len {
-        return Ok((header_local(), total_len))
+        return Ok((v2_local(), total_len))
     }
-    let addresses = parse_v2_addresses(input, family)
+    let endpoint = parse_v2_endpoint(input, fam_proto)
     let tlv_start = V2_FIXED_LEN + addr_len
     let header_slice = list.slice(input, 0, total_len)
-    let tlvs = match parse_tlvs(header_slice, tlv_start, total_len, limits) {
+    let (tlvs, has_crc) = match parse_tlvs(header_slice, tlv_start, total_len, limits) {
         Ok(take parsed) => take parsed,
         Error(Truncated) | Error(InvalidTlv) if command == Local => {
-            return Ok((header_local(), total_len))
+            return Ok((v2_local(), total_len))
         },
         Error(e) => return Error(e),
     }
-    let header = Header(
-        version: V2,
+    let header = V2Header(
         command: command,
-        family: family,
-        protocol: protocol,
-        addresses: take addresses,
+        endpoint: take endpoint,
         tlvs: take tlvs,
+        crc32c: has_crc,
     )
     Ok((take header, total_len))
 }
 
-fn parse_v2_addresses(input: Bytes, family: Family) -> Addresses {
-    match family {
-        Unspec => NoAddresses,
-        Inet => {
-            let src_ip = std.net.from_v4_bits(list.word_be(input, 16))
-            let dst_ip = std.net.from_v4_bits(list.word_be(input, 20))
-            let src_port: u16 = list.word_be(input, 24)
-            let dst_port: u16 = list.word_be(input, 26)
-            IpAddresses(Addr(ip: src_ip, port: src_port), Addr(ip: dst_ip, port: dst_port))
-        },
-        Inet6 => {
-            let src_ip = std.net.from_v6_bits(list.word_be(input, 16), list.word_be(input, 24))
-            let dst_ip = std.net.from_v6_bits(list.word_be(input, 32), list.word_be(input, 40))
-            let src_port: u16 = list.word_be(input, 48)
-            let dst_port: u16 = list.word_be(input, 50)
-            IpAddresses(Addr(ip: src_ip, port: src_port), Addr(ip: dst_ip, port: dst_port))
-        },
-        Unix => {
-            let src = decode_unix_path(list.slice(input, 16, 16 + UNIX_ADDR_LEN))
-            let dst = decode_unix_path(list.slice(
-                input,
-                16 + UNIX_ADDR_LEN,
-                16 + 2 * UNIX_ADDR_LEN,
-            ))
-            UnixAddresses(take src, take dst)
-        },
+fn parse_v2_ip4_pair(input: Bytes) -> Ip4Pair noalloc {
+    let src = Ip4Addr(
+        a: input[16],
+        b: input[17],
+        c: input[18],
+        d: input[19],
+        port: list.word_be(input, 24),
+    )
+    let dst = Ip4Addr(
+        a: input[20],
+        b: input[21],
+        c: input[22],
+        d: input[23],
+        port: list.word_be(input, 26),
+    )
+    Ip4Pair(src: src, dst: dst)
+}
+
+fn parse_v2_ip6_pair(input: Bytes) -> Ip6Pair noalloc {
+    let src = Ip6Addr(
+        s0: list.word_be(input, 16),
+        s1: list.word_be(input, 18),
+        s2: list.word_be(input, 20),
+        s3: list.word_be(input, 22),
+        s4: list.word_be(input, 24),
+        s5: list.word_be(input, 26),
+        s6: list.word_be(input, 28),
+        s7: list.word_be(input, 30),
+        port: list.word_be(input, 48),
+    )
+    let dst = Ip6Addr(
+        s0: list.word_be(input, 32),
+        s1: list.word_be(input, 34),
+        s2: list.word_be(input, 36),
+        s3: list.word_be(input, 38),
+        s4: list.word_be(input, 40),
+        s5: list.word_be(input, 42),
+        s6: list.word_be(input, 44),
+        s7: list.word_be(input, 46),
+        port: list.word_be(input, 50),
+    )
+    Ip6Pair(src: src, dst: dst)
+}
+
+fn parse_v2_unix_pair(input: Bytes) -> UnixPair {
+    let src = decode_unix_path(list.slice(input, 16, 16 + UNIX_ADDR_LEN))
+    let dst = decode_unix_path(list.slice(input, 16 + UNIX_ADDR_LEN, 16 + 2 * UNIX_ADDR_LEN))
+    UnixPair(src: take src, dst: take dst)
+}
+
+fn parse_v2_endpoint(input: Bytes, fam_proto: u8) -> V2Endpoint {
+    match fam_proto {
+        0x11 => V2Tcp4(parse_v2_ip4_pair(input)),
+        0x12 => V2Udp4(parse_v2_ip4_pair(input)),
+        0x21 => V2Tcp6(parse_v2_ip6_pair(input)),
+        0x22 => V2Udp6(parse_v2_ip6_pair(input)),
+        0x31 => V2UnixStream(parse_v2_unix_pair(input)),
+        0x32 => V2UnixDgram(parse_v2_unix_pair(input)),
+        _ => V2Unspec,
     }
 }
 
@@ -155,6 +174,26 @@ fn decode_unix_path(raw: Bytes) -> Bytes {
     }
 }
 
+fn validate_unix_path(path: Bytes) -> Result[(), Error] noalloc {
+    let n = list.len(path)
+    if n > UNIX_ADDR_LEN {
+        return Error(InvalidAddress)
+    }
+    if n == 0 {
+        return Ok(())
+    }
+    if path[0] == 0 {
+        if path[n - 1] == 0 {
+            return Error(InvalidAddress)
+        }
+        return Ok(())
+    }
+    if list.find_byte(path, 0, n, 0) != None {
+        return Error(InvalidAddress)
+    }
+    Ok(())
+}
+
 /// Computes the Castagnoli CRC-32C checksum over a complete PROXY v2 header
 /// treating the 4-byte checksum value at crc_value_offset as all zeroes.
 pub fn compute_v2_crc32c(header_bytes: Bytes, crc_value_offset: u64) -> Result[u32, Error] noalloc {
@@ -168,28 +207,32 @@ pub fn compute_v2_crc32c(header_bytes: Bytes, crc_value_offset: u64) -> Result[u
 }
 
 /// Deterministically encodes a PROXY protocol v2 binary header.
-/// If a Crc32c TLV is present in header.tlvs, its 4-byte checksum value is
-/// automatically computed over the serialized header (with the checksum field
-/// zeroed) and patched in network byte order.
-pub fn encode_v2(header: Header) -> Result[Bytes, Error] {
+/// When header.crc32c is true, a PP2_TYPE_CRC32C TLV is emitted and its 4-byte
+/// Castagnoli checksum is computed over the serialized header (with the checksum
+/// field zeroed) and patched in network byte order.
+pub fn encode_v2(header: V2Header) -> Result[Bytes, Error] {
     let ver_cmd: u8 = match header.command {
         Local => 0x20,
         Proxy => 0x21,
     }
-    let (fam_proto, addr_len): (u8, u64) = match (header.family, header.protocol) {
-        (Unspec, UnspecProtocol) => (0x00, 0),
-        (Inet, Stream) => (0x11, 12),
-        (Inet, Dgram) => (0x12, 12),
-        (Inet6, Stream) => (0x21, 36),
-        (Inet6, Dgram) => (0x22, 36),
-        (Unix, Stream) => (0x31, 216),
-        (Unix, Dgram) => (0x32, 216),
-        _ => return Error(InvalidProtocol),
+    let (fam_proto, addr_len): (u8, u64) = match header.endpoint {
+        V2Unspec => (0x00, 0),
+        V2Tcp4(_) => (0x11, 12),
+        V2Udp4(_) => (0x12, 12),
+        V2Tcp6(_) => (0x21, 36),
+        V2Udp6(_) => (0x22, 36),
+        V2UnixStream(_) => (0x31, 216),
+        V2UnixDgram(_) => (0x32, 216),
     }
     let mut addr_buf: Bytes = list.with_capacity(addr_len)
-    encode_v2_addresses(mut addr_buf, header.family, header.addresses)?
+    encode_v2_endpoint(mut addr_buf, header.endpoint)?
     let mut tlv_buf: Bytes = list.new()
-    let crc_rel_offset = encode_tlvs(mut tlv_buf, header.tlvs)?
+    if header.crc32c {
+        list.push(mut tlv_buf, TLV_CRC32C)
+        list.put_word_be(mut tlv_buf, 4u16)
+        list.append(mut tlv_buf, b"\x00\x00\x00\x00")
+    }
+    encode_tlvs(mut tlv_buf, header.tlvs)?
     let body_len = addr_len + list.len(tlv_buf)
     if body_len > 65535 {
         return Error(LimitExceeded)
@@ -202,89 +245,69 @@ pub fn encode_v2(header: Header) -> Result[Bytes, Error] {
     list.put_word_be(mut out, (int.truncate(body_len) : u16))
     list.append(mut out, addr_buf)
     list.append(mut out, tlv_buf)
-    if let Some(rel) = crc_rel_offset {
-        let abs = V2_FIXED_LEN + addr_len + rel
+    if header.crc32c {
+        let abs = V2_FIXED_LEN + addr_len + 3
         let checksum = crc32c.update(0, out)
         list.set_word_be(mut out, abs, checksum)
     }
     Ok(take out)
 }
 
-/// Encodes a PROXY protocol v2 binary header and ensures a valid PP2_TYPE_CRC32C
-/// TLV is included (computing it if absent, or recomputing it if already present).
-pub fn encode_v2_with_crc32c(header: Header) -> Result[Bytes, Error] {
-    let has_crc = find_crc32c(header.tlvs) != None
-    if has_crc {
-        return encode_v2(header)
+fn encode_v2_endpoint(mut out: Bytes, endpoint: V2Endpoint) -> Result[(), Error] {
+    match endpoint {
+        V2Unspec => Ok(()),
+        V2Tcp4(pair) | V2Udp4(pair) => {
+            push_ip4_pair(mut out, pair)
+            Ok(())
+        },
+        V2Tcp6(pair) | V2Udp6(pair) => {
+            push_ip6_pair(mut out, pair)
+            Ok(())
+        },
+        V2UnixStream(pair) | V2UnixDgram(pair) => push_unix_pair(mut out, pair),
     }
-    let mut tlvs: List[Tlv] = list.with_capacity(list.len(header.tlvs) + 1)
-    for tlv in header.tlvs {
-        list.push(mut tlvs, clone(tlv))
-    }
-    list.push(mut tlvs, Crc32c(0))
-    let with_crc = Header(
-        version: V2,
-        command: header.command,
-        family: header.family,
-        protocol: header.protocol,
-        addresses: clone(header.addresses),
-        tlvs: take tlvs,
-    )
-    encode_v2(with_crc)
 }
 
-fn encode_v2_addresses(mut out: Bytes, family: Family, addresses: Addresses) -> Result[(), Error] {
-    match family {
-        Unspec => match addresses {
-            NoAddresses => Ok(()),
-            _ => Error(InvalidAddress),
-        },
-        Inet => {
-            let IpAddresses(src, dst) = addresses else {
-                return Error(InvalidAddress)
-            }
-            let Some(src_bits) = std.net.v4_bits(src.ip) else {
-                return Error(InvalidAddress)
-            }
-            let Some(dst_bits) = std.net.v4_bits(dst.ip) else {
-                return Error(InvalidAddress)
-            }
-            list.put_word_be(mut out, src_bits)
-            list.put_word_be(mut out, dst_bits)
-            list.put_word_be(mut out, src.port)
-            list.put_word_be(mut out, dst.port)
-            Ok(())
-        },
-        Inet6 => {
-            let IpAddresses(src, dst) = addresses else {
-                return Error(InvalidAddress)
-            }
-            let Some((src_hi, src_lo)) = std.net.v6_bits(src.ip) else {
-                return Error(InvalidAddress)
-            }
-            let Some((dst_hi, dst_lo)) = std.net.v6_bits(dst.ip) else {
-                return Error(InvalidAddress)
-            }
-            list.put_word_be(mut out, src_hi)
-            list.put_word_be(mut out, src_lo)
-            list.put_word_be(mut out, dst_hi)
-            list.put_word_be(mut out, dst_lo)
-            list.put_word_be(mut out, src.port)
-            list.put_word_be(mut out, dst.port)
-            Ok(())
-        },
-        Unix => {
-            let UnixAddresses(src, dst) = addresses else {
-                return Error(InvalidAddress)
-            }
-            if list.len(src) > UNIX_ADDR_LEN || list.len(dst) > UNIX_ADDR_LEN {
-                return Error(InvalidAddress)
-            }
-            push_unix_padded(mut out, src)
-            push_unix_padded(mut out, dst)
-            Ok(())
-        },
-    }
+fn push_ip4_pair(mut out: Bytes, pair: Ip4Pair) {
+    list.push(mut out, pair.src.a)
+    list.push(mut out, pair.src.b)
+    list.push(mut out, pair.src.c)
+    list.push(mut out, pair.src.d)
+    list.push(mut out, pair.dst.a)
+    list.push(mut out, pair.dst.b)
+    list.push(mut out, pair.dst.c)
+    list.push(mut out, pair.dst.d)
+    list.put_word_be(mut out, pair.src.port)
+    list.put_word_be(mut out, pair.dst.port)
+}
+
+fn push_ip6_pair(mut out: Bytes, pair: Ip6Pair) {
+    list.put_word_be(mut out, pair.src.s0)
+    list.put_word_be(mut out, pair.src.s1)
+    list.put_word_be(mut out, pair.src.s2)
+    list.put_word_be(mut out, pair.src.s3)
+    list.put_word_be(mut out, pair.src.s4)
+    list.put_word_be(mut out, pair.src.s5)
+    list.put_word_be(mut out, pair.src.s6)
+    list.put_word_be(mut out, pair.src.s7)
+    list.put_word_be(mut out, pair.dst.s0)
+    list.put_word_be(mut out, pair.dst.s1)
+    list.put_word_be(mut out, pair.dst.s2)
+    list.put_word_be(mut out, pair.dst.s3)
+    list.put_word_be(mut out, pair.dst.s4)
+    list.put_word_be(mut out, pair.dst.s5)
+    list.put_word_be(mut out, pair.dst.s6)
+    list.put_word_be(mut out, pair.dst.s7)
+    list.put_word_be(mut out, pair.src.port)
+    list.put_word_be(mut out, pair.dst.port)
+}
+
+fn push_unix_pair(mut out: Bytes, pair: UnixPair) -> Result[(), Error] {
+    validate_unix_path(pair.src)?
+    validate_unix_path(pair.dst)?
+    push_unix_padded(mut out, pair.src)
+    push_unix_padded(mut out, pair.dst)
+    Ok(())
 }
 
 fn push_unix_padded(mut out: Bytes, path: Bytes) {

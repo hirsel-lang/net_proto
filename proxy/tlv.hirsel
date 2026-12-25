@@ -3,7 +3,6 @@ pub fn tlv_type(tlv: Tlv) -> u8 noalloc {
     match tlv {
         Alpn(_) => TLV_ALPN,
         Authority(_) => TLV_AUTHORITY,
-        Crc32c(_) => TLV_CRC32C,
         Noop(_) => TLV_NOOP,
         UniqueId(_) => TLV_UNIQUE_ID,
         Ssl(_) => TLV_SSL,
@@ -27,24 +26,87 @@ pub fn ssl_sub_tlv_type(sub: SslSubTlv) -> u8 noalloc {
     }
 }
 
+/// Reports whether kind is a registered top-level PROXY v2 TLV type code.
+pub fn is_registered_tlv_type(kind: u8) -> bool noalloc {
+    kind == TLV_ALPN
+        || kind == TLV_AUTHORITY
+        || kind == TLV_CRC32C
+        || kind == TLV_NOOP
+        || kind == TLV_UNIQUE_ID
+        || kind == TLV_SSL
+        || kind == TLV_NETNS
+}
+
+/// Reports whether kind is a registered PP2_TYPE_SSL subtype code.
+pub fn is_registered_ssl_sub_tlv_type(kind: u8) -> bool noalloc {
+    kind >= TLV_SUBTYPE_SSL_VERSION && kind <= TLV_SUBTYPE_SSL_CLIENT_CERT
+}
+
+/// Constructs a validated UnknownTlv, rejecting registered top-level TLV type
+/// codes and values longer than 65535 bytes.
+pub fn unknown_tlv(kind: u8, value: Bytes) -> Result[Tlv, Error] {
+    if is_registered_tlv_type(kind) || list.len(value) > 65535 {
+        return Error(InvalidTlv)
+    }
+    Ok(UnknownTlv(kind, clone(value)))
+}
+
+/// Constructs a validated SslUnknown sub-TLV, rejecting registered SSL subtype
+/// codes and values longer than 65535 bytes.
+pub fn ssl_unknown_sub_tlv(kind: u8, value: Bytes) -> Result[SslSubTlv, Error] {
+    if is_registered_ssl_sub_tlv_type(kind) || list.len(value) > 65535 {
+        return Error(InvalidTlv)
+    }
+    Ok(SslUnknown(kind, clone(value)))
+}
+
+/// Packs typed SslFlags into the exact PP2_TYPE_SSL client wire byte (0x00..=0x07).
+pub fn ssl_flags_to_byte(flags: SslFlags) -> u8 noalloc {
+    let mut b: u8 = 0
+    if flags.tls {
+        b = b | SSL_CLIENT_TLS
+    }
+    if flags.cert_in_conn {
+        b = b | SSL_CLIENT_CERT_CONN
+    }
+    if flags.cert_in_sess {
+        b = b | SSL_CLIENT_CERT_SESS
+    }
+    b
+}
+
+/// Decodes a PP2_TYPE_SSL client wire byte into typed SslFlags, rejecting any
+/// reserved bit outside 0x07 with InvalidTlv.
+pub fn ssl_flags_from_byte(byte: u8) -> Result[SslFlags, Error] noalloc {
+    if (byte & 0xf8) != 0 {
+        return Error(InvalidTlv)
+    }
+    Ok(SslFlags(
+        tls: (byte & SSL_CLIENT_TLS) != 0,
+        cert_in_conn: (byte & SSL_CLIENT_CERT_CONN) != 0,
+        cert_in_sess: (byte & SSL_CLIENT_CERT_SESS) != 0,
+    ))
+}
+
 /// Reports whether PP2_CLIENT_SSL (0x01) is set.
 pub fn ssl_has_tls(ssl: SslInfo) -> bool noalloc {
-    (ssl.client & SSL_CLIENT_TLS) != 0
+    ssl.flags.tls
 }
 
 /// Reports whether PP2_CLIENT_CERT_CONN (0x02) is set.
 pub fn ssl_has_cert_conn(ssl: SslInfo) -> bool noalloc {
-    (ssl.client & SSL_CLIENT_CERT_CONN) != 0
+    ssl.flags.cert_in_conn
 }
 
 /// Reports whether PP2_CLIENT_CERT_SESS (0x04) is set.
 pub fn ssl_has_cert_sess(ssl: SslInfo) -> bool noalloc {
-    (ssl.client & SSL_CLIENT_CERT_SESS) != 0
+    ssl.flags.cert_in_sess
 }
 
-/// Reports whether the client certificate was presented and verified (verify == 0).
+/// Reports whether TLS was used, a client certificate was presented (in the
+/// connection or session), and certificate verification succeeded (verify == 0).
 pub fn ssl_verified(ssl: SslInfo) -> bool noalloc {
-    ssl.verify == 0
+    ssl.flags.tls && (ssl.flags.cert_in_conn || ssl.flags.cert_in_sess) && ssl.verify == 0
 }
 
 /// Finds the first PP2_TYPE_ALPN value in tlvs.
@@ -92,16 +154,6 @@ pub fn find_ssl(tlvs: List[Tlv]) -> Option[SslInfo] {
     for tlv in tlvs {
         if let Ssl(info) = tlv {
             return Some(clone(info))
-        }
-    }
-    None
-}
-
-/// Finds the PP2_TYPE_CRC32C checksum value in tlvs, if present.
-pub fn find_crc32c(tlvs: List[Tlv]) -> Option[u32] noalloc {
-    for tlv in tlvs {
-        if let Crc32c(v) = tlv {
-            return Some(v)
         }
     }
     None
@@ -199,26 +251,12 @@ pub fn find_ssl_client_cert(ssl: SslInfo) -> Option[Bytes] {
     None
 }
 
-fn is_registered_top_tlv(kind: u8) -> bool noalloc {
-    kind == TLV_ALPN
-        || kind == TLV_AUTHORITY
-        || kind == TLV_CRC32C
-        || kind == TLV_NOOP
-        || kind == TLV_UNIQUE_ID
-        || kind == TLV_SSL
-        || kind == TLV_NETNS
-}
-
-fn is_registered_ssl_sub_tlv(kind: u8) -> bool noalloc {
-    kind >= TLV_SUBTYPE_SSL_VERSION && kind <= TLV_SUBTYPE_SSL_CLIENT_CERT
-}
-
 fn parse_tlvs(
     header_bytes: Bytes,
     start: u64,
     end: u64,
     limits: Limits,
-) -> Result[List[Tlv], Error] {
+) -> Result[(List[Tlv], bool), Error] {
     let mut out: List[Tlv] = list.new()
     let mut at = start
     let mut tlv_count: u64 = 0
@@ -242,21 +280,22 @@ fn parse_tlvs(
         }
         tlv_count += 1
         let val = list.slice(header_bytes, val_start, val_start + val_len)
+        if kind == TLV_CRC32C {
+            if saw_crc || val_len != 4 {
+                return Error(InvalidTlv)
+            }
+            saw_crc = true
+            let expected: u32 = list.word_be(header_bytes, val_start)
+            let computed = compute_v2_crc32c(header_bytes, val_start)?
+            if computed != expected {
+                return Error(BadCrc32c)
+            }
+            at = val_start + val_len
+            continue
+        }
         let decoded: Tlv = match kind {
             0x01 => Alpn(clone(val)),
             0x02 => Authority(bytes_to_utf8_string(val)?),
-            0x03 => {
-                if saw_crc || val_len != 4 {
-                    return Error(InvalidTlv)
-                }
-                saw_crc = true
-                let expected: u32 = list.word_be(header_bytes, val_start)
-                let computed = compute_v2_crc32c(header_bytes, val_start)?
-                if computed != expected {
-                    return Error(BadCrc32c)
-                }
-                Crc32c(expected)
-            },
             0x04 => Noop(clone(val)),
             0x05 => {
                 if val_len > MAX_UNIQUE_ID_LEN {
@@ -271,7 +310,7 @@ fn parse_tlvs(
         list.push(mut out, take decoded)
         at = val_start + val_len
     }
-    Ok(take out)
+    Ok((take out, saw_crc))
 }
 
 fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslInfo, Error] {
@@ -279,7 +318,7 @@ fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslIn
     if n < 5 {
         return Error(InvalidTlv)
     }
-    let client = val[0]
+    let flags = ssl_flags_from_byte(val[0])?
     let verify: u32 = list.word_be(val, 1)
     let mut sub_tlvs: List[SslSubTlv] = list.new()
     let mut at: u64 = 5
@@ -316,7 +355,7 @@ fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslIn
         list.push(mut sub_tlvs, take sub)
         at = sub_start + sub_len
     }
-    Ok(SslInfo(client: client, verify: verify, sub_tlvs: take sub_tlvs))
+    Ok(SslInfo(flags: flags, verify: verify, sub_tlvs: take sub_tlvs))
 }
 
 fn push_raw_tlv(mut out: Bytes, kind: u8, val: Bytes) -> Result[(), Error] {
@@ -330,23 +369,12 @@ fn push_raw_tlv(mut out: Bytes, kind: u8, val: Bytes) -> Result[(), Error] {
     Ok(())
 }
 
-/// Encodes all top-level TLVs into out. Returns Some(offset) pointing to the
-/// 4-byte zeroed CRC32C value slot inside out when a Crc32c TLV is present.
-fn encode_tlvs(mut out: Bytes, tlvs: List[Tlv]) -> Result[Option[u64], Error] {
-    let mut crc_offset: Option[u64] = None
+/// Encodes all top-level non-CRC32C TLVs into out.
+fn encode_tlvs(mut out: Bytes, tlvs: List[Tlv]) -> Result[(), Error] {
     for tlv in tlvs {
         match tlv {
             Alpn(b) => push_raw_tlv(mut out, TLV_ALPN, b)?,
             Authority(s) => push_raw_tlv(mut out, TLV_AUTHORITY, string.as_bytes(s))?,
-            Crc32c(_) => {
-                if crc_offset != None {
-                    return Error(InvalidTlv)
-                }
-                list.push(mut out, TLV_CRC32C)
-                list.put_word_be(mut out, 4u16)
-                crc_offset = Some(list.len(out))
-                list.append(mut out, b"\x00\x00\x00\x00")
-            },
             Noop(b) => push_raw_tlv(mut out, TLV_NOOP, b)?,
             UniqueId(b) => {
                 if list.len(b) > MAX_UNIQUE_ID_LEN {
@@ -366,19 +394,19 @@ fn encode_tlvs(mut out: Bytes, tlvs: List[Tlv]) -> Result[Option[u64], Error] {
                 push_raw_tlv(mut out, TLV_NETNS, raw)?
             },
             UnknownTlv(kind, b) => {
-                if is_registered_top_tlv(kind) {
+                if is_registered_tlv_type(kind) {
                     return Error(InvalidTlv)
                 }
                 push_raw_tlv(mut out, kind, b)?
             },
         }
     }
-    Ok(crc_offset)
+    Ok(())
 }
 
 fn encode_ssl_tlv(info: SslInfo) -> Result[Bytes, Error] {
     let mut out: Bytes = list.with_capacity(5)
-    list.push(mut out, info.client)
+    list.push(mut out, ssl_flags_to_byte(info.flags))
     list.put_word_be(mut out, info.verify)
     for sub in info.sub_tlvs {
         match sub {
@@ -391,7 +419,7 @@ fn encode_ssl_tlv(info: SslInfo) -> Result[Bytes, Error] {
             SslSigScheme(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_SIG_SCHEME, s)?,
             SslClientCert(b) => push_raw_tlv(mut out, TLV_SUBTYPE_SSL_CLIENT_CERT, b)?,
             SslUnknown(kind, b) => {
-                if is_registered_ssl_sub_tlv(kind) {
+                if is_registered_ssl_sub_tlv_type(kind) {
                     return Error(InvalidTlv)
                 }
                 push_raw_tlv(mut out, kind, b)?

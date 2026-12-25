@@ -73,20 +73,69 @@ pub const SSL_CLIENT_CERT_CONN: u8 = 0x02
 
 pub const SSL_CLIENT_CERT_SESS: u8 = 0x04
 
-/// PROXY protocol header version.
-pub type Version: key + send = V1 | V2
-
-/// PROXY protocol command.
+/// PROXY protocol v2 command.
 pub type Command: key + send = Local | Proxy
 
-/// Address family reported by a PROXY header.
-pub type Family: key + send = Unspec | Inet | Inet6 | Unix
+/// Typed IPv4 socket endpoint (cannot hold an IPv6 address).
+pub type Ip4Addr: key + send {
+    a: u8,
+    b: u8,
+    c: u8,
+    d: u8,
+    port: u16
+}
 
-/// Transport protocol reported by a PROXY header.
-pub type Protocol: key + send = UnspecProtocol | Stream | Dgram
+/// Source and destination IPv4 endpoints.
+pub type Ip4Pair: key + send {
+    src: Ip4Addr,
+    dst: Ip4Addr
+}
 
-/// Decoded source and destination endpoints.
-pub type Addresses: key + send = NoAddresses | IpAddresses(Addr, Addr) | UnixAddresses(Bytes, Bytes)
+/// Typed IPv6 socket endpoint (cannot hold an IPv4 address).
+pub type Ip6Addr: key + send {
+    s0: u16,
+    s1: u16,
+    s2: u16,
+    s3: u16,
+    s4: u16,
+    s5: u16,
+    s6: u16,
+    s7: u16,
+    port: u16
+}
+
+/// Source and destination IPv6 endpoints.
+pub type Ip6Pair: key + send {
+    src: Ip6Addr,
+    dst: Ip6Addr
+}
+
+/// Source and destination UNIX socket paths (each up to UNIX_ADDR_LEN = 108 bytes).
+pub type UnixPair: key + send {
+    src: Bytes,
+    dst: Bytes
+}
+
+/// Valid PROXY protocol v1 endpoints (the exact 3 legal v1 wire shapes).
+pub type V1Endpoint: key + send = V1Unknown | V1Tcp4(Ip4Pair) | V1Tcp6(Ip6Pair)
+
+/// Valid PROXY protocol v2 family/protocol/endpoint combinations (the exact 7
+/// defined transport codes from spec §2.2: 0x00, 0x11, 0x12, 0x21, 0x22, 0x31, 0x32).
+pub type V2Endpoint: key + send =
+    V2Unspec
+    | V2Tcp4(Ip4Pair)
+    | V2Udp4(Ip4Pair)
+    | V2Tcp6(Ip6Pair)
+    | V2Udp6(Ip6Pair)
+    | V2UnixStream(UnixPair)
+    | V2UnixDgram(UnixPair)
+
+/// Typed PP2_TYPE_SSL client bitfield (spec §2.2.6: bits 0x01, 0x02, 0x04).
+pub type SslFlags: key + send {
+    tls: bool,
+    cert_in_conn: bool,
+    cert_in_sess: bool
+}
 
 /// Nested TLV inside a PP2_TYPE_SSL (0x20) TLV.
 pub type SslSubTlv: key + send =
@@ -102,31 +151,35 @@ pub type SslSubTlv: key + send =
 
 /// Decoded PP2_TYPE_SSL (0x20) payload.
 pub type SslInfo: key + send {
-    client: u8,
+    flags: SslFlags,
     verify: u32,
     sub_tlvs: List[SslSubTlv]
 }
 
 /// Decoded PROXY protocol v2 Type-Length-Value entry.
+/// PP2_TYPE_CRC32C is lifted onto V2Header.crc32c so duplicate or contradictory
+/// checksum TLVs are unrepresentable.
 pub type Tlv: key + send =
     Alpn(Bytes)
     | Authority(String)
-    | Crc32c(u32)
     | Noop(Bytes)
     | UniqueId(Bytes)
     | Ssl(SslInfo)
     | NetNs(String)
     | UnknownTlv(u8, Bytes)
 
-/// Unified PROXY protocol v1 and v2 header.
-pub type Header: key + send {
-    version: Version,
+/// PROXY protocol v2 header.
+/// Setting crc32c to true emits a computed PP2_TYPE_CRC32C TLV on encode; on
+/// decode it reports whether a verified PP2_TYPE_CRC32C TLV was present.
+pub type V2Header: key + send {
     command: Command,
-    family: Family,
-    protocol: Protocol,
-    addresses: Addresses,
-    tlvs: List[Tlv]
+    endpoint: V2Endpoint,
+    tlvs: List[Tlv],
+    crc32c: bool
 }
+
+/// Unified PROXY protocol v1 or v2 header (17/17 valid structural states).
+pub type Header: key + send = V1(V1Endpoint) | V2(V2Header)
 
 /// Bounds enforced during decoding to prevent oversized headers or TLV floods.
 pub type Limits: key + send {
@@ -167,28 +220,80 @@ pub fn v2_signature() -> Bytes {
     b"\r\n\r\n\x00\r\nQUIT\n"
 }
 
-/// Constructs a v2 LOCAL UNSPEC header (e.g. for health checks).
-pub fn header_local() -> Header {
-    Header(
-        version: V2,
-        command: Local,
-        family: Unspec,
-        protocol: UnspecProtocol,
-        addresses: NoAddresses,
-        tlvs: list.new(),
+/// Constructs an Ip4Addr from 4 octets and a port.
+pub fn ip4_addr(a: u8, b: u8, c: u8, d: u8, port: u16) -> Ip4Addr noalloc {
+    Ip4Addr(a: a, b: b, c: c, d: d, port: port)
+}
+
+/// Constructs an Ip6Addr from 8 16-bit segments and a port.
+pub fn ip6_addr(
+    s0: u16,
+    s1: u16,
+    s2: u16,
+    s3: u16,
+    s4: u16,
+    s5: u16,
+    s6: u16,
+    s7: u16,
+    port: u16,
+) -> Ip6Addr noalloc {
+    Ip6Addr(s0: s0, s1: s1, s2: s2, s3: s3, s4: s4, s5: s5, s6: s6, s7: s7, port: port)
+}
+
+/// Converts a typed Ip4Addr to a std.net Addr.
+pub fn ip4_to_addr(addr: Ip4Addr) -> Addr noalloc {
+    Addr(ip: V4(addr.a, addr.b, addr.c, addr.d), port: addr.port)
+}
+
+/// Converts a std.net Addr to a typed Ip4Addr if it is IPv4.
+pub fn addr_to_ip4(addr: Addr) -> Option[Ip4Addr] noalloc {
+    match addr.ip {
+        V4(a, b, c, d) => Some(Ip4Addr(a: a, b: b, c: c, d: d, port: addr.port)),
+        _ => None,
+    }
+}
+
+/// Converts a typed Ip6Addr to a std.net Addr.
+pub fn ip6_to_addr(addr: Ip6Addr) -> Addr noalloc {
+    Addr(
+        ip: V6(addr.s0, addr.s1, addr.s2, addr.s3, addr.s4, addr.s5, addr.s6, addr.s7),
+        port: addr.port,
     )
 }
 
-/// Constructs a v1 UNKNOWN header.
-pub fn header_v1_unknown() -> Header {
-    Header(
-        version: V1,
-        command: Proxy,
-        family: Unspec,
-        protocol: UnspecProtocol,
-        addresses: NoAddresses,
-        tlvs: list.new(),
-    )
+/// Converts a std.net Addr to a typed Ip6Addr if it is IPv6.
+pub fn addr_to_ip6(addr: Addr) -> Option[Ip6Addr] noalloc {
+    match addr.ip {
+        V6(s0, s1, s2, s3, s4, s5, s6, s7) => {
+            Some(Ip6Addr(
+                s0: s0,
+                s1: s1,
+                s2: s2,
+                s3: s3,
+                s4: s4,
+                s5: s5,
+                s6: s6,
+                s7: s7,
+                port: addr.port,
+            ))
+        },
+        _ => None,
+    }
+}
+
+/// Constructs a v2 LOCAL UNSPEC header (e.g. for health checks).
+pub fn v2_local() -> V2Header {
+    V2Header(command: Local, endpoint: V2Unspec, tlvs: list.new(), crc32c: false)
+}
+
+/// Constructs a unified v2 LOCAL UNSPEC header (e.g. for health checks).
+pub fn header_local() -> Header {
+    V2(v2_local())
+}
+
+/// Constructs a unified v1 UNKNOWN header.
+pub fn header_v1_unknown() -> Header noalloc {
+    V1(V1Unknown)
 }
 
 /// Automatically detects PROXY protocol v1 or v2 at the start of input using
@@ -206,19 +311,21 @@ pub fn parse_header_with_limits(input: Bytes, limits: Limits) -> Result[(Header,
     }
     let first = input[0]
     if first == 0x0d {
-        return parse_v2_with_limits(input, limits)
+        let (v2, consumed) = parse_v2_with_limits(input, limits)?
+        return Ok((V2(take v2), consumed))
     }
     if first == b'P' {
-        return parse_v1_with_limits(input, limits)
+        let (v1, consumed) = parse_v1_with_limits(input, limits)?
+        return Ok((V1(v1), consumed))
     }
     Error(InvalidSignature)
 }
 
-/// Encodes a unified Header using its declared version (V1 or V2).
+/// Encodes a unified Header strictly according to its version (V1 or V2).
 pub fn encode_header(header: Header) -> Result[Bytes, Error] {
-    match header.version {
-        V1 => encode_v1(header),
-        V2 => encode_v2(header),
+    match header {
+        V1(endpoint) => Ok(encode_v1(endpoint)),
+        V2(v2) => encode_v2(v2),
     }
 }
 
