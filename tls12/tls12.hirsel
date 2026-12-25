@@ -397,14 +397,11 @@ pub fn record_aad(seq: u64, content_type: u8, plaintext_len: u64) -> Result[Byte
         return Error(RecordOverflow)
     }
     let mut out: Bytes = list.with_capacity(13)
-    for i in 0u64 .. 8 {
-        list.push(mut out, int.truncate(seq >> (56 - 8 * i)))
-    }
+    list.put_word_be(mut out, seq)
     list.push(mut out, content_type)
     list.push(mut out, 3)
     list.push(mut out, 3)
-    list.push(mut out, int.truncate(plaintext_len >> 8))
-    list.push(mut out, int.truncate(plaintext_len))
+    list.put_word_be(mut out, (int.truncate(plaintext_len) : u16))
     Ok(take out)
 }
 
@@ -457,8 +454,7 @@ pub fn split_encrypted_record(suite: u16, body: Bytes) -> Result[EncryptedFragme
 }
 
 fn push_u16(mut out: Bytes, v: u16) {
-    list.push(mut out, int.truncate(v >> 8))
-    list.push(mut out, int.truncate(v))
+    list.put_word_be(mut out, v)
 }
 
 fn push_vec16(mut out: Bytes, data: Bytes) {
@@ -484,7 +480,7 @@ fn read_u16(data: Bytes, mut at: u64, end: u64) -> Result[u16, Tls12Error] noall
     if end - at < 2 {
         return Error(DecodeError)
     }
-    let v: u16 = (int.widen(data[at]) << 8) | int.widen(data[at + 1])
+    let v: u16 = list.word_be(data, at)
     at += 2
     Ok(v)
 }

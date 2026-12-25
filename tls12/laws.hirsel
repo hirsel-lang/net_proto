@@ -5,11 +5,7 @@ fn from_hex(s: String) -> Bytes {
 }
 
 fn repeat_byte(b: u8, n: u64) -> Bytes {
-    let mut out: Bytes = list.with_capacity(n)
-    for _ in 0u64 .. n {
-        list.push(mut out, b)
-    }
-    take out
+    std.list.filled(n, b)
 }
 
 @test

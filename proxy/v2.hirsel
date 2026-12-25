@@ -147,11 +147,11 @@ fn decode_unix_path(raw: Bytes) -> Bytes {
         while end > 0 && raw[end - 1] == 0 {
             end -= 1
         }
-        return copy_bytes(list.slice(raw, 0, end))
+        return clone(list.slice(raw, 0, end))
     }
     match list.find_byte(raw, 0, n, 0) {
-        Some(pos) => copy_bytes(list.slice(raw, 0, pos)),
-        None => copy_bytes(raw),
+        Some(pos) => clone(list.slice(raw, 0, pos)),
+        None => clone(raw),
     }
 }
 
@@ -199,16 +199,13 @@ pub fn encode_v2(header: Header) -> Result[Bytes, Error] {
     list.append(mut out, b"\r\n\r\n\x00\r\nQUIT\n")
     list.push(mut out, ver_cmd)
     list.push(mut out, fam_proto)
-    push_u16_be(mut out, int.truncate(body_len))
+    list.put_word_be(mut out, (int.truncate(body_len) : u16))
     list.append(mut out, addr_buf)
     list.append(mut out, tlv_buf)
     if let Some(rel) = crc_rel_offset {
         let abs = V2_FIXED_LEN + addr_len + rel
         let checksum = crc32c.update(0, out)
-        out[abs] = int.truncate(checksum >> 24)
-        out[abs + 1] = int.truncate(checksum >> 16)
-        out[abs + 2] = int.truncate(checksum >> 8)
-        out[abs + 3] = int.truncate(checksum)
+        list.set_word_be(mut out, abs, checksum)
     }
     Ok(take out)
 }
@@ -252,10 +249,10 @@ fn encode_v2_addresses(mut out: Bytes, family: Family, addresses: Addresses) -> 
             let Some(dst_bits) = std.net.v4_bits(dst.ip) else {
                 return Error(InvalidAddress)
             }
-            push_u32_be(mut out, src_bits)
-            push_u32_be(mut out, dst_bits)
-            push_u16_be(mut out, src.port)
-            push_u16_be(mut out, dst.port)
+            list.put_word_be(mut out, src_bits)
+            list.put_word_be(mut out, dst_bits)
+            list.put_word_be(mut out, src.port)
+            list.put_word_be(mut out, dst.port)
             Ok(())
         },
         Inet6 => {
@@ -268,12 +265,12 @@ fn encode_v2_addresses(mut out: Bytes, family: Family, addresses: Addresses) -> 
             let Some((dst_hi, dst_lo)) = std.net.v6_bits(dst.ip) else {
                 return Error(InvalidAddress)
             }
-            push_u64_be(mut out, src_hi)
-            push_u64_be(mut out, src_lo)
-            push_u64_be(mut out, dst_hi)
-            push_u64_be(mut out, dst_lo)
-            push_u16_be(mut out, src.port)
-            push_u16_be(mut out, dst.port)
+            list.put_word_be(mut out, src_hi)
+            list.put_word_be(mut out, src_lo)
+            list.put_word_be(mut out, dst_hi)
+            list.put_word_be(mut out, dst_lo)
+            list.put_word_be(mut out, src.port)
+            list.put_word_be(mut out, dst.port)
             Ok(())
         },
         Unix => {

@@ -173,23 +173,11 @@ fn parse_v1_ip(token: Bytes, expect_v4: bool) -> Result[Ip, Error] noalloc {
 
 fn parse_v1_port(token: Bytes) -> Result[u16, Error] noalloc {
     let n = list.len(token)
-    if n == 0 || n > 5 {
+    if n == 0 || (n > 1 && token[0] == b'0') {
         return Error(InvalidPort)
     }
-    // Spec §2.1 forbids leading zeroes ("0" is valid, "00" or "080" are not).
-    if n > 1 && token[0] == b'0' {
+    let Ok(val) = std.int.parse_decimal_span(token, 0, n, 65535) else {
         return Error(InvalidPort)
-    }
-    let mut val: u64 = 0
-    for i in 0u64 .. n {
-        let ch = token[i]
-        if ch < b'0' || ch > b'9' {
-            return Error(InvalidPort)
-        }
-        val = val * 10 + int.widen(ch - b'0')
-        if val > 65535 {
-            return Error(InvalidPort)
-        }
     }
     Ok(int.truncate(val))
 }
@@ -260,7 +248,7 @@ fn format_v1_line(proto: String, src: Addr, dst: Addr) -> Result[Bytes, Error] {
     string.push(mut line, " ")
     string.push(mut line, "\((int.widen(dst.port): u64))")
     string.push(mut line, "\r\n")
-    let out = copy_bytes(string.as_bytes(line))
+    let out = clone(string.as_bytes(line))
     if list.len(out) > V1_MAX_LEN {
         return Error(LimitExceeded)
     }

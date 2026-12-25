@@ -222,29 +222,6 @@ pub fn encode_header(header: Header) -> Result[Bytes, Error] {
     }
 }
 
-fn push_u16_be(mut out: Bytes, value: u16) {
-    list.push(mut out, int.truncate(value >> 8))
-    list.push(mut out, int.truncate(value))
-}
-
-fn push_u32_be(mut out: Bytes, value: u32) {
-    list.push(mut out, int.truncate(value >> 24))
-    list.push(mut out, int.truncate(value >> 16))
-    list.push(mut out, int.truncate(value >> 8))
-    list.push(mut out, int.truncate(value))
-}
-
-fn push_u64_be(mut out: Bytes, value: u64) {
-    list.push(mut out, int.truncate(value >> 56))
-    list.push(mut out, int.truncate(value >> 48))
-    list.push(mut out, int.truncate(value >> 40))
-    list.push(mut out, int.truncate(value >> 32))
-    list.push(mut out, int.truncate(value >> 24))
-    list.push(mut out, int.truncate(value >> 16))
-    list.push(mut out, int.truncate(value >> 8))
-    list.push(mut out, int.truncate(value))
-}
-
 fn is_ascii_bytes(b: Bytes) -> bool noalloc {
     let n = list.len(b)
     for i in 0u64 .. n {
@@ -255,15 +232,8 @@ fn is_ascii_bytes(b: Bytes) -> bool noalloc {
     true
 }
 
-fn copy_bytes(b: Bytes) -> Bytes {
-    let mut out: Bytes = list.with_capacity(list.len(b))
-    list.append(mut out, b)
-    take out
-}
-
 fn bytes_to_utf8_string(b: Bytes) -> Result[String, Error] {
-    let owned = copy_bytes(b)
-    match string.from_utf8(take owned) {
+    match string.from_utf8(clone(b)) {
         Ok(s) => Ok(take s),
         Error(_) => Error(InvalidTlv),
     }
