@@ -252,12 +252,12 @@ pub fn find_ssl_client_cert(ssl: SslInfo) -> Option[Bytes] {
 }
 
 fn parse_tlvs(
+    mut out: List[Tlv],
     header_bytes: Bytes,
     start: u64,
-    end: u64,
     limits: Limits,
-) -> Result[(List[Tlv], bool), Error] {
-    let mut out: List[Tlv] = list.new()
+) -> Result[bool, Error] {
+    let end = list.len(header_bytes)
     let mut at = start
     let mut tlv_count: u64 = 0
     let mut saw_crc = false
@@ -279,7 +279,6 @@ fn parse_tlvs(
             return Error(LimitExceeded)
         }
         tlv_count += 1
-        let val = list.slice(header_bytes, val_start, val_start + val_len)
         if kind == TLV_CRC32C {
             if saw_crc || val_len != 4 {
                 return Error(InvalidTlv)
@@ -293,6 +292,7 @@ fn parse_tlvs(
             at = val_start + val_len
             continue
         }
+        let val = list.slice(header_bytes, val_start, val_start + val_len)
         let decoded: Tlv = match kind {
             0x01 => Alpn(clone(val)),
             0x02 => Authority(bytes_to_utf8_string(val)?),
@@ -310,7 +310,7 @@ fn parse_tlvs(
         list.push(mut out, take decoded)
         at = val_start + val_len
     }
-    Ok((take out, saw_crc))
+    Ok(saw_crc)
 }
 
 fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslInfo, Error] {

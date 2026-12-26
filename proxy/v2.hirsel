@@ -13,15 +13,13 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u
         return Error(Incomplete(V2_FIXED_LEN))
     }
     let sig = b"\r\n\r\n\x00\r\nQUIT\n"
-    let sig_check = if n < 12 {
-        n
-    } else {
-        12u64
-    }
-    for i in 0u64 .. sig_check {
-        if input[i] != sig[i] {
+    if n < list.len(sig) {
+        if input != list.slice(sig, 0, n) {
             return Error(InvalidSignature)
         }
+    } else if (list.word_le(input, 0) : u64) != list.word_le(sig, 0)
+        || (list.word_le(input, 8) : u32) != list.word_le(sig, 8) {
+        return Error(InvalidSignature)
     }
     let max_len = if limits.max_header_len < MAX_V2_HEADER_LEN {
         limits.max_header_len
@@ -68,22 +66,25 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u
     if n < total_len {
         return Error(Incomplete(total_len - n))
     }
-    if body_len < addr_len {
+    if body_len < addr_len || command == Local && body_len == 0 {
         return Ok((v2_local(), total_len))
     }
-    let endpoint = parse_v2_endpoint(input, fam_proto)
-    let tlv_start = V2_FIXED_LEN + addr_len
-    let header_slice = list.slice(input, 0, total_len)
-    let (tlvs, has_crc) = match parse_tlvs(header_slice, tlv_start, total_len, limits) {
-        Ok(take parsed) => take parsed,
-        Error(Truncated) | Error(InvalidTlv) if command == Local => {
-            return Ok((v2_local(), total_len))
-        },
-        Error(e) => return Error(e),
+    let header_bytes = list.slice(input, 0, total_len)
+    let mut tlvs: List[Tlv] = list.new()
+    let has_crc = if body_len == addr_len {
+        false
+    } else {
+        match parse_tlvs(mut tlvs, header_bytes, V2_FIXED_LEN + addr_len, limits) {
+            Ok(crc) => crc,
+            Error(Truncated) | Error(InvalidTlv) if command == Local => {
+                return Ok((v2_local(), total_len))
+            },
+            Error(e) => return Error(e),
+        }
     }
     let header = V2Header(
         command: command,
-        endpoint: take endpoint,
+        endpoint: parse_v2_endpoint(header_bytes, fam_proto),
         tlvs: take tlvs,
         crc32c: has_crc,
     )
@@ -224,27 +225,31 @@ pub fn encode_v2(header: V2Header) -> Result[Bytes, Error] {
         V2UnixStream(_) => (0x31, 216),
         V2UnixDgram(_) => (0x32, 216),
     }
-    let mut addr_buf: Bytes = list.with_capacity(addr_len)
-    encode_v2_endpoint(mut addr_buf, header.endpoint)?
-    let mut tlv_buf: Bytes = list.new()
-    if header.crc32c {
-        list.push(mut tlv_buf, TLV_CRC32C)
-        list.put_word_be(mut tlv_buf, 4u16)
-        list.append(mut tlv_buf, b"\x00\x00\x00\x00")
+    let has_tlvs = !list.is_empty(header.tlvs)
+    let tlv_capacity = if header.crc32c || has_tlvs {
+        64u64
+    } else {
+        0u64
     }
-    encode_tlvs(mut tlv_buf, header.tlvs)?
-    let body_len = addr_len + list.len(tlv_buf)
-    if body_len > 65535 {
-        return Error(LimitExceeded)
-    }
-    let total_len = V2_FIXED_LEN + body_len
-    let mut out: Bytes = list.with_capacity(total_len)
+    let mut out: Bytes = list.with_capacity(V2_FIXED_LEN + addr_len + tlv_capacity)
     list.append(mut out, b"\r\n\r\n\x00\r\nQUIT\n")
     list.push(mut out, ver_cmd)
     list.push(mut out, fam_proto)
-    list.put_word_be(mut out, (int.truncate(body_len) : u16))
-    list.append(mut out, addr_buf)
-    list.append(mut out, tlv_buf)
+    list.put_word_be(mut out, 0u16)
+    encode_v2_endpoint(mut out, header.endpoint)?
+    if header.crc32c {
+        list.push(mut out, TLV_CRC32C)
+        list.put_word_be(mut out, 4u16)
+        list.put_word_be(mut out, 0u32)
+    }
+    if has_tlvs {
+        encode_tlvs(mut out, header.tlvs)?
+    }
+    let body_len = list.len(out) - V2_FIXED_LEN
+    if body_len > 65535 {
+        return Error(LimitExceeded)
+    }
+    list.set_word_be(mut out, 14, (int.truncate(body_len) : u16))
     if header.crc32c {
         let abs = V2_FIXED_LEN + addr_len + 3
         let checksum = crc32c.update(0, out)
