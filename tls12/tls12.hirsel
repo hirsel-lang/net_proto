@@ -30,11 +30,7 @@ pub const SIG_ECDSA_SHA512: u16 = 0x0603
 
 const EXT_SERVER_NAME: u16 = 0
 
-const EXT_SUPPORTED_GROUPS: u16 = 10
-
 const EXT_EC_POINT_FORMATS: u16 = 11
-
-const EXT_SIGNATURE_ALGORITHMS: u16 = 13
 
 const EXT_ALPN: u16 = 16
 
@@ -51,6 +47,24 @@ const EXT_KEY_SHARE: u16 = 51
 const EXT_RENEGOTIATION_INFO: u16 = 0xff01
 
 const MAX_CHAIN_LEN: u64 = 8
+
+const DOWNGRD_TLS11: u64 = 0x444f574e47524400
+
+const DOWNGRD_TLS12: u64 = 0x444f574e47524401
+
+const CH_SUITES_TLS12_AND_COMP: FrozenBytes =
+    b"\x00\x00\x0c\xc0\x2c\xc0\x2b\xcc\xa9\xc0\x30\xc0\x2f\xcc\xa8\x01\x00"
+
+const CH_SUITES_TLS13_AND_COMP: FrozenBytes =
+    b"\x00\x00\x12\x13\x02\x13\x01\x13\x03\xc0\x2c\xc0\x2b\xcc\xa9\xc0\x30\xc0\x2f\xcc\xa8\x01\x00"
+
+const CH_FIXED_EXTS: FrozenBytes =
+    b"\x00\x0a\x00\x08\x00\x06\x00\x1d\x00\x17\x00\x18\x00\x0b\x00\x02\x01\x00\x00\x0d\x00\x16\x00\x14\x04\x03\x05\x03\x06\x03\x08\x07\x08\x04\x08\x05\x08\x06\x04\x01\x05\x01\x06\x01"
+
+const CH_TAIL_EXTS_TLS12: FrozenBytes = b"\x00\x17\x00\x00\xff\x01\x00\x01\x00"
+
+const CH_TAIL_EXTS_TLS13: FrozenBytes =
+    b"\x00\x17\x00\x00\xff\x01\x00\x01\x00\x00\x2b\x00\x05\x04\x03\x04\x03\x03"
 
 pub type Tls12Error: key + send =
     DecodeError
@@ -215,33 +229,41 @@ fn hash_len(h: Hash12) -> u64 noalloc {
     }
 }
 
-/// RFC 5246 §5 P_SHA256(secret, label + seed).
-pub fn prf_sha256(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Bytes {
+fn prf_sha256_pair(secret: Bytes, label: Bytes, seed1: Bytes, seed2: Bytes, length: u64) -> Bytes {
     let mut out: Bytes = list.with_capacity(length)
     if length == 0 {
         return take out
     }
+    let label_len = list.len(label)
+    let seed1_len = list.len(seed1)
+    let seed2_len = list.len(seed2)
     let base = std.hmac.start(secret)
     let mut init = base
-    std.hmac.add(mut init, label, 0, list.len(label))
-    std.hmac.add(mut init, seed, 0, list.len(seed))
+    std.hmac.add(mut init, label, 0, label_len)
+    std.hmac.add(mut init, seed1, 0, seed1_len)
+    if seed2_len > 0 {
+        std.hmac.add(mut init, seed2, 0, seed2_len)
+    }
     let mut a = std.hmac.finish(init)
-    while list.len(out) < length {
+    let mut written = 0u64
+    while written < length {
         let mut blk = base
         std.hmac.add(mut blk, bytebuf.view_inline(a, 0, 32), 0, 32)
-        std.hmac.add(mut blk, label, 0, list.len(label))
-        std.hmac.add(mut blk, seed, 0, list.len(seed))
+        std.hmac.add(mut blk, label, 0, label_len)
+        std.hmac.add(mut blk, seed1, 0, seed1_len)
+        if seed2_len > 0 {
+            std.hmac.add(mut blk, seed2, 0, seed2_len)
+        }
         let digest = std.hmac.finish(blk)
-        let rem = length - list.len(out)
+        let rem = length - written
         let take_n = if rem < 32 {
             rem
         } else {
             32
         }
-        for i in 0u64 .. take_n {
-            list.push(mut out, digest[i])
-        }
-        if list.len(out) < length {
+        list.append(mut out, bytebuf.view_inline(digest, 0, take_n))
+        written += take_n
+        if written < length {
             let mut next = base
             std.hmac.add(mut next, bytebuf.view_inline(a, 0, 32), 0, 32)
             a = std.hmac.finish(next)
@@ -250,33 +272,41 @@ pub fn prf_sha256(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Byte
     take out
 }
 
-/// RFC 5246 §5 P_SHA384(secret, label + seed).
-pub fn prf_sha384(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Bytes {
+fn prf_sha384_pair(secret: Bytes, label: Bytes, seed1: Bytes, seed2: Bytes, length: u64) -> Bytes {
     let mut out: Bytes = list.with_capacity(length)
     if length == 0 {
         return take out
     }
+    let label_len = list.len(label)
+    let seed1_len = list.len(seed1)
+    let seed2_len = list.len(seed2)
     let base = std.hmac.start_sha384(secret)
     let mut init = base
-    std.hmac.add_sha384(mut init, label, 0, list.len(label))
-    std.hmac.add_sha384(mut init, seed, 0, list.len(seed))
+    std.hmac.add_sha384(mut init, label, 0, label_len)
+    std.hmac.add_sha384(mut init, seed1, 0, seed1_len)
+    if seed2_len > 0 {
+        std.hmac.add_sha384(mut init, seed2, 0, seed2_len)
+    }
     let mut a = std.hmac.finish_sha384(init)
-    while list.len(out) < length {
+    let mut written = 0u64
+    while written < length {
         let mut blk = base
         std.hmac.add_sha384(mut blk, bytebuf.view_inline(a, 0, 48), 0, 48)
-        std.hmac.add_sha384(mut blk, label, 0, list.len(label))
-        std.hmac.add_sha384(mut blk, seed, 0, list.len(seed))
+        std.hmac.add_sha384(mut blk, label, 0, label_len)
+        std.hmac.add_sha384(mut blk, seed1, 0, seed1_len)
+        if seed2_len > 0 {
+            std.hmac.add_sha384(mut blk, seed2, 0, seed2_len)
+        }
         let digest = std.hmac.finish_sha384(blk)
-        let rem = length - list.len(out)
+        let rem = length - written
         let take_n = if rem < 48 {
             rem
         } else {
             48
         }
-        for i in 0u64 .. take_n {
-            list.push(mut out, digest[i])
-        }
-        if list.len(out) < length {
+        list.append(mut out, bytebuf.view_inline(digest, 0, take_n))
+        written += take_n
+        if written < length {
             let mut next = base
             std.hmac.add_sha384(mut next, bytebuf.view_inline(a, 0, 48), 0, 48)
             a = std.hmac.finish_sha384(next)
@@ -285,10 +315,34 @@ pub fn prf_sha384(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Byte
     take out
 }
 
+fn prf_pair(
+    hash: Hash12,
+    secret: Bytes,
+    label: Bytes,
+    seed1: Bytes,
+    seed2: Bytes,
+    length: u64,
+) -> Bytes {
+    match hash {
+        Sha256 => prf_sha256_pair(secret, label, seed1, seed2, length),
+        Sha384 => prf_sha384_pair(secret, label, seed1, seed2, length),
+    }
+}
+
+/// RFC 5246 §5 P_SHA256(secret, label + seed).
+pub fn prf_sha256(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Bytes {
+    prf_sha256_pair(secret, label, seed, b"", length)
+}
+
+/// RFC 5246 §5 P_SHA384(secret, label + seed).
+pub fn prf_sha384(secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Bytes {
+    prf_sha384_pair(secret, label, seed, b"", length)
+}
+
 pub fn prf(hash: Hash12, secret: Bytes, label: Bytes, seed: Bytes, length: u64) -> Bytes {
     match hash {
-        Sha256 => prf_sha256(secret, label, seed, length),
-        Sha384 => prf_sha384(secret, label, seed, length),
+        Sha256 => prf_sha256_pair(secret, label, seed, b"", length),
+        Sha384 => prf_sha384_pair(secret, label, seed, b"", length),
     }
 }
 
@@ -313,12 +367,14 @@ pub fn derive_master_secret(
             }
             Ok(prf(spec.hash, pre_master, b"extended master secret", sh, 48))
         },
-        None => {
-            let mut seed: Bytes = list.with_capacity(64)
-            list.append(mut seed, client_random)
-            list.append(mut seed, server_random)
-            Ok(prf(spec.hash, pre_master, b"master secret", seed, 48))
-        },
+        None => Ok(prf_pair(
+            spec.hash,
+            pre_master,
+            b"master secret",
+            client_random,
+            server_random,
+            48,
+        )),
     }
 }
 
@@ -337,11 +393,15 @@ pub fn derive_key_block(
         || list.len(server_random) != 32 {
         return Error(IllegalParameter)
     }
-    let mut seed: Bytes = list.with_capacity(64)
-    list.append(mut seed, server_random)
-    list.append(mut seed, client_random)
     let total = 2 * (spec.key_len + spec.iv_len)
-    let raw = prf(spec.hash, master_secret, b"key expansion", seed, total)
+    let raw = prf_pair(
+        spec.hash,
+        master_secret,
+        b"key expansion",
+        server_random,
+        client_random,
+        total,
+    )
     let k = spec.key_len
     let iv = spec.iv_len
     Ok(KeyBlock(
@@ -399,9 +459,7 @@ pub fn record_aad(seq: u64, content_type: u8, plaintext_len: u64) -> Result[Byte
     let mut out: Bytes = list.with_capacity(13)
     list.put_word_be(mut out, seq)
     list.push(mut out, content_type)
-    list.push(mut out, 3)
-    list.push(mut out, 3)
-    list.put_word_be(mut out, (int.truncate(plaintext_len) : u16))
+    list.put_word_be(mut out, 0x03030000u32 | (int.truncate(plaintext_len) : u32))
     Ok(take out)
 }
 
@@ -411,8 +469,8 @@ pub fn gcm_nonce(salt: Bytes, explicit_nonce: Bytes) -> Result[Bytes, Tls12Error
         return Error(IllegalParameter)
     }
     let mut out: Bytes = list.with_capacity(12)
-    list.append(mut out, salt)
-    list.append(mut out, explicit_nonce)
+    list.put_word_le(mut out, (list.word_le(salt, 0) : u32))
+    list.put_word_le(mut out, (list.word_le(explicit_nonce, 0) : u64))
     Ok(take out)
 }
 
@@ -422,13 +480,9 @@ pub fn chacha_nonce(iv: Bytes, seq: u64) -> Result[Bytes, Tls12Error] {
         return Error(IllegalParameter)
     }
     let mut out: Bytes = list.with_capacity(12)
-    for i in 0u64 .. 4 {
-        list.push(mut out, iv[i])
-    }
-    for i in 0u64 .. 8 {
-        let s: u8 = int.truncate(seq >> (56 - 8 * i))
-        list.push(mut out, iv[4 + i] ^ s)
-    }
+    list.put_word_le(mut out, (list.word_le(iv, 0) : u32))
+    let tail: u64 = list.word_be(iv, 4) ^ seq
+    list.put_word_be(mut out, tail)
     Ok(take out)
 }
 
@@ -455,16 +509,6 @@ pub fn split_encrypted_record(suite: u16, body: Bytes) -> Result[EncryptedFragme
 
 fn push_u16(mut out: Bytes, v: u16) {
     list.put_word_be(mut out, v)
-}
-
-fn push_vec16(mut out: Bytes, data: Bytes) {
-    push_u16(mut out, int.truncate(list.len(data)))
-    list.append(mut out, data)
-}
-
-fn push_ext(mut out: Bytes, kind: u16, body: Bytes) {
-    push_u16(mut out, kind)
-    push_vec16(mut out, body)
 }
 
 fn read_u8(data: Bytes, mut at: u64, end: u64) -> Result[u8, Tls12Error] noalloc {
@@ -559,102 +603,103 @@ pub fn encode_client_hello(
     if !std.tls_record.valid_alpn_offers(alpn, std.tls_record.DEFAULT_ALPN_COUNT) {
         return Error(IllegalParameter)
     }
-    let mut body: Bytes = list.with_capacity(256)
-    push_u16(mut body, std.tls_record.TLS12_VERSION)
-    list.append(mut body, random)
-    list.push(mut body, 0)
-    let mut suites: List[u16] = list.new()
+    let sni_ext_len: u64 = match server_name {
+        Some(name) => {
+            let n = list.len(name)
+            if n == 0 || n > 255 {
+                return Error(IllegalParameter)
+            }
+            9 + n
+        },
+        None => 0,
+    }
+    let alpn_count = list.len(alpn)
+    let mut alpn_inner_len = 0u64
+    for p in alpn {
+        alpn_inner_len += 1 + list.len(p)
+    }
+    let alpn_ext_len: u64 = if alpn_count > 0 {
+        6 + alpn_inner_len
+    } else {
+        0
+    }
+    let mut ks_inner_len = 0u64
     if offer_tls13 {
-        list.push(mut suites, std.tls_record.SUITE_AES_256_GCM_SHA384)
-        list.push(mut suites, std.tls_record.SUITE_AES_128_GCM_SHA256)
-        list.push(mut suites, std.tls_record.SUITE_CHACHA20_POLY1305_SHA256)
-    }
-    for s in offered_suites() {
-        list.push(mut suites, s)
-    }
-    push_u16(mut body, int.truncate(list.len(suites) * 2))
-    for s in suites {
-        push_u16(mut body, s)
-    }
-    list.push(mut body, 1)
-    list.push(mut body, 0)
-    let mut exts: Bytes = list.with_capacity(192)
-    if let Some(name) = server_name {
-        if list.len(name) == 0 || list.len(name) > 255 {
-            return Error(IllegalParameter)
-        }
-        let mut sni: Bytes = list.with_capacity(5 + list.len(name))
-        push_u16(mut sni, int.truncate(3 + list.len(name)))
-        list.push(mut sni, 0)
-        push_vec16(mut sni, name)
-        push_ext(mut exts, EXT_SERVER_NAME, sni)
-    }
-    let mut groups: Bytes = list.with_capacity(8)
-    push_u16(mut groups, 6)
-    push_u16(mut groups, std.tls_record.GROUP_X25519)
-    push_u16(mut groups, std.tls_record.GROUP_P256)
-    push_u16(mut groups, GROUP_P384)
-    push_ext(mut exts, EXT_SUPPORTED_GROUPS, groups)
-    push_ext(mut exts, EXT_EC_POINT_FORMATS, b"\x01\x00")
-    let mut sigs: Bytes = list.with_capacity(22)
-    push_u16(mut sigs, 20)
-    push_u16(mut sigs, std.tls_handshake.SIG_ECDSA_P256_SHA256)
-    push_u16(mut sigs, std.tls_handshake.SIG_ECDSA_P384_SHA384)
-    push_u16(mut sigs, SIG_ECDSA_SHA512)
-    push_u16(mut sigs, std.tls_handshake.SIG_ED25519)
-    push_u16(mut sigs, std.tls_handshake.SIG_RSA_PSS_RSAE_SHA256)
-    push_u16(mut sigs, std.tls_handshake.SIG_RSA_PSS_RSAE_SHA384)
-    push_u16(mut sigs, std.tls_handshake.SIG_RSA_PSS_RSAE_SHA512)
-    push_u16(mut sigs, SIG_RSA_PKCS1_SHA256)
-    push_u16(mut sigs, SIG_RSA_PKCS1_SHA384)
-    push_u16(mut sigs, SIG_RSA_PKCS1_SHA512)
-    push_ext(mut exts, EXT_SIGNATURE_ALGORITHMS, sigs)
-    if list.len(alpn) > 0 {
-        let mut inner: Bytes = list.new()
-        for p in alpn {
-            list.push(mut inner, int.truncate(list.len(p)))
-            list.append(mut inner, p)
-        }
-        let mut wrap: Bytes = list.with_capacity(2 + list.len(inner))
-        push_vec16(mut wrap, inner)
-        push_ext(mut exts, EXT_ALPN, wrap)
-    }
-    push_ext(mut exts, EXT_EXTENDED_MASTER_SECRET, b"")
-    push_ext(mut exts, EXT_RENEGOTIATION_INFO, b"\x00")
-    if offer_tls13 {
-        push_ext(mut exts, EXT_SUPPORTED_VERSIONS, b"\x04\x03\x04\x03\x03")
-        let mut ks: Bytes = list.new()
         for entry in key_shares {
-            push_u16(mut ks, entry.group)
-            push_vec16(mut ks, entry.exchange)
+            ks_inner_len += 4 + list.len(entry.exchange)
         }
-        let mut wrap: Bytes = list.with_capacity(2 + list.len(ks))
-        push_vec16(mut wrap, ks)
-        push_ext(mut exts, EXT_KEY_SHARE, wrap)
     }
-    push_vec16(mut body, exts)
-    let mut out: Bytes = list.with_capacity(4 + list.len(body))
-    std.tls_handshake.encode_handshake_header(
-        std.tls_handshake.CLIENT_HELLO,
-        list.len(body),
-        mut out,
-    )
-    list.append(mut out, body)
+    let tls13_exts_len: u64 = if offer_tls13 {
+        15 + ks_inner_len
+    } else {
+        0
+    }
+    let exts_len = 53 + sni_ext_len + alpn_ext_len + tls13_exts_len
+    let fixed_body: u64 = if offer_tls13 {
+        59
+    } else {
+        53
+    }
+    let body_len = fixed_body + exts_len
+    let mut out: Bytes = list.with_capacity(4 + body_len)
+    let hdr: u32 = ((int.widen(std.tls_handshake.CLIENT_HELLO) : u32) << 24)
+        | ((int.truncate(body_len) : u32) & 0x00ffffffu32)
+    list.put_word_be(mut out, hdr)
+    push_u16(mut out, std.tls_record.TLS12_VERSION)
+    list.append(mut out, random)
+    if offer_tls13 {
+        list.append(mut out, bytebuf.as_bytes(CH_SUITES_TLS13_AND_COMP))
+    } else {
+        list.append(mut out, bytebuf.as_bytes(CH_SUITES_TLS12_AND_COMP))
+    }
+    push_u16(mut out, int.truncate(exts_len))
+    if let Some(name) = server_name {
+        let n = list.len(name)
+        push_u16(mut out, EXT_SERVER_NAME)
+        push_u16(mut out, int.truncate(5 + n))
+        push_u16(mut out, int.truncate(3 + n))
+        list.push(mut out, 0)
+        push_u16(mut out, int.truncate(n))
+        list.append(mut out, name)
+    }
+    list.append(mut out, bytebuf.as_bytes(CH_FIXED_EXTS))
+    if alpn_count > 0 {
+        push_u16(mut out, EXT_ALPN)
+        push_u16(mut out, int.truncate(2 + alpn_inner_len))
+        push_u16(mut out, int.truncate(alpn_inner_len))
+        for p in alpn {
+            list.push(mut out, int.truncate(list.len(p)))
+            list.append(mut out, p)
+        }
+    }
+    if offer_tls13 {
+        list.append(mut out, bytebuf.as_bytes(CH_TAIL_EXTS_TLS13))
+        push_u16(mut out, EXT_KEY_SHARE)
+        push_u16(mut out, int.truncate(2 + ks_inner_len))
+        push_u16(mut out, int.truncate(ks_inner_len))
+        for entry in key_shares {
+            push_u16(mut out, entry.group)
+            push_u16(mut out, int.truncate(list.len(entry.exchange)))
+            list.append(mut out, entry.exchange)
+        }
+    } else {
+        list.append(mut out, bytebuf.as_bytes(CH_TAIL_EXTS_TLS12))
+    }
     Ok(take out)
 }
 
-fn check_downgrade(random: Bytes, supports_tls13: bool) -> Result[(), Tls12Error] noalloc {
-    let prefix = random[24] == 0x44
-        && random[25] == 0x4f
-        && random[26] == 0x57
-        && random[27] == 0x4e
-        && random[28] == 0x47
-        && random[29] == 0x52
-        && random[30] == 0x44
-    if prefix && random[31] == 0 {
-        return Error(DowngradeDetected)
-    }
-    if supports_tls13 && prefix && random[31] == 1 {
+fn is_supported_suite(code: u16) -> bool noalloc {
+    code == SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384
+        || code == SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256
+        || code == SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256
+        || code == SUITE_ECDHE_RSA_AES_256_GCM_SHA384
+        || code == SUITE_ECDHE_RSA_AES_128_GCM_SHA256
+        || code == SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256
+}
+
+fn check_downgrade(body: Bytes, supports_tls13: bool) -> Result[(), Tls12Error] noalloc {
+    let tail: u64 = list.word_be(body, 26)
+    if tail == DOWNGRD_TLS11 || (supports_tls13 && tail == DOWNGRD_TLS12) {
         return Error(DowngradeDetected)
     }
     Ok(())
@@ -677,42 +722,53 @@ pub fn decode_server_hello(
     if end - at < 32 {
         return Error(DecodeError)
     }
-    let random = clone(list.slice(body, at, at + 32))
     at += 32
-    check_downgrade(random, supports_tls13)?
+    check_downgrade(body, supports_tls13)?
     let (ss, se) = read_vec1(body, mut at, end)?
     if se - ss > 32 {
         return Error(DecodeError)
     }
-    let session_id = clone(list.slice(body, ss, se))
     let suite = read_u16(body, mut at, end)?
     let comp = read_u8(body, mut at, end)?
     if comp != 0 {
         return Error(IllegalParameter)
     }
-    if !has_u16(offered, suite) {
-        return Error(IllegalParameter)
-    }
-    let Some(_) = suite_spec(suite) else {
+    if !has_u16(offered, suite) || !is_supported_suite(suite) {
         return Error(IllegalParameter)
     }
     let mut ems = false
     let mut secure_reneg = false
-    let mut alpn: Option[Bytes] = None
+    let mut alpn_start = 0u64
+    let mut alpn_end = 0u64
     let mut server_name_ack = false
     if at < end {
         let (es, ee) = read_vec2(body, mut at, end)?
         if at != end {
             return Error(DecodeError)
         }
-        let mut seen: List[u16] = list.new()
+        let mut seen_mask = 0u8
         let mut ea = es
         while ea < ee {
             let kind = read_u16(body, mut ea, ee)?
-            if has_u16(seen, kind) {
-                return Error(IllegalParameter)
+            let bit: u8 = if kind == EXT_EXTENDED_MASTER_SECRET {
+                1
+            } else if kind == EXT_RENEGOTIATION_INFO {
+                2
+            } else if kind == EXT_SERVER_NAME {
+                4
+            } else if kind == EXT_EC_POINT_FORMATS {
+                8
+            } else if kind == EXT_ALPN {
+                16
+            } else {
+                0
             }
-            list.push(mut seen, kind)
+            if bit != 0 {
+                if (seen_mask & bit) != 0 {
+                    return Error(IllegalParameter)
+                }
+                seen_mask |= bit
+            }
             let (vs, ve) = read_vec2(body, mut ea, ee)?
             if kind == EXT_EXTENDED_MASTER_SECRET {
                 if vs != ve {
@@ -739,6 +795,7 @@ pub fn decode_server_hello(
                 for i in fs .. fe {
                     if body[i] == 0 {
                         uncompressed = true
+                        break
                     }
                 }
                 if !uncompressed {
@@ -755,11 +812,11 @@ pub fn decode_server_hello(
                 if pa != pe || ns == ne {
                     return Error(DecodeError)
                 }
-                let chosen = clone(list.slice(body, ns, ne))
-                if !has_bytes(offered_alpn, chosen) {
+                if !has_bytes(offered_alpn, list.slice(body, ns, ne)) {
                     return Error(IllegalParameter)
                 }
-                alpn = Some(take chosen)
+                alpn_start = ns
+                alpn_end = ne
             } else if kind == EXT_EARLY_DATA {
                 return Error(EarlyDataForbidden)
             } else if kind == EXT_SESSION_TICKET {
@@ -771,8 +828,18 @@ pub fn decode_server_hello(
             }
         }
     }
+    let alpn = if alpn_end > 0 {
+        Some(clone(list.slice(body, alpn_start, alpn_end)))
+    } else {
+        None
+    }
+    let session_id = if ss == se {
+        list.new()
+    } else {
+        clone(list.slice(body, ss, se))
+    }
     Ok(ServerHello12(
-        random: take random,
+        random: clone(list.slice(body, 2, 34)),
         session_id: take session_id,
         suite,
         extended_master_secret: ems,
@@ -1005,7 +1072,8 @@ pub fn encode_client_key_exchange(public_key: Bytes) -> Result[Bytes, Tls12Error
         return Error(IllegalParameter)
     }
     let mut out: Bytes = list.with_capacity(5 + n)
-    std.tls_handshake.encode_handshake_header(CLIENT_KEY_EXCHANGE, 1 + n, mut out)
+    let hdr: u32 = ((int.widen(CLIENT_KEY_EXCHANGE) : u32) << 24) | (int.truncate(1 + n) : u32)
+    list.put_word_be(mut out, hdr)
     list.push(mut out, int.truncate(n))
     list.append(mut out, public_key)
     Ok(take out)
@@ -1016,7 +1084,7 @@ pub fn encode_finished(verify_data: Bytes) -> Result[Bytes, Tls12Error] {
         return Error(IllegalParameter)
     }
     let mut out: Bytes = list.with_capacity(16)
-    std.tls_handshake.encode_handshake_header(std.tls_handshake.FINISHED, 12, mut out)
+    list.put_word_be(mut out, ((int.widen(std.tls_handshake.FINISHED) : u32) << 24) | 12u32)
     list.append(mut out, verify_data)
     Ok(take out)
 }
