@@ -1,6 +1,6 @@
 # Hirsel network protocols
 
-This workspace contains pure, zero-authority network protocol packages that
+This workspace contains two pure, zero-authority network protocol libraries that
 depend only on `std@1`:
 
 - [hirsel.ai/proxy](proxy/) — HAProxy PROXY protocol v1 (text) and v2 (binary)
@@ -11,16 +11,16 @@ depend only on `std@1`:
   framing. Needs Hirsel 0.6.0 or later, for `std.tls_handshake` and
   `std.tls_record`.
 
-The standalone [TLS 1.3 benchmark](bench/tls13/) exercises the installed
-toolchain's live TLS stack on loopback. It is separate from the TLS 1.2 codec
-and the publishable workspace members.
+The [TLS 1.3 benchmark](bench/tls13/) is a local executable member of the
+workspace. It exercises the installed toolchain's live TLS stack on loopback
+independently of the TLS 1.2 codec.
 
 ## Verification
 
 Run from the workspace root.
 
 ```sh
-hirsel fmt --check proxy tls12
+hirsel fmt --check proxy tls12 bench/tls13
 hirsel check --workspace .
 hirsel test --workspace . --all --rerun --test-timeout 180
 hirsel pack proxy -o proxy.hpkg
@@ -37,5 +37,5 @@ hirsel pack proxy -o proxy.hpkg
 hirsel audit --frozen
 ```
 
-Each workspace member has its own version. The manual
-[publish workflow](.github/workflows/publish.yml) releases one member at a time.
+The manual [publish workflow](.github/workflows/publish.yml) releases
+`proxy` and `tls12` independently. The benchmark stays local.

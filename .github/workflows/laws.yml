@@ -25,6 +25,10 @@ jobs:
       paths: |-
         proxy
         tls12
+        bench/tls13
+      tests: |-
+        proxy
+        tls12
       required: |-
         hirsel.ai/proxy@1/laws/adversarial_wire_fuzzing_and_malformed_inputs
         hirsel.ai/proxy@1/laws/auto_detect_and_incremental_streaming
