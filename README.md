@@ -11,6 +11,10 @@ depend only on `std@1`:
   framing. Needs Hirsel 0.6.0 or later, for `std.tls_handshake` and
   `std.tls_record`.
 
+The standalone [TLS 1.3 benchmark](bench/tls13/) exercises the installed
+toolchain's live TLS stack on loopback. It is separate from the TLS 1.2 codec
+and the publishable workspace members.
+
 ## Verification
 
 Run from the workspace root.

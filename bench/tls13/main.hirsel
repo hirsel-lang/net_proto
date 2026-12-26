@@ -1,0 +1,158 @@
+fn gate(input: Stdin, out: Stdout, label: String, mut go: Bytes) waits {
+    list.clear(mut go)
+    result.unwrap(stdout.write(out, label))
+    assert(result.unwrap(stdin.read(input, mut go, Never)) == 1)
+}
+
+fn transfer(
+    mut reader: ReadHalf,
+    mut writer: WriteHalf,
+    request: Bytes,
+    response: Bytes,
+    mut received: Bytes,
+    until: Until,
+) waits {
+    result.unwrap(std.net.send_all(mut writer, request, b"", until))
+    list.clear(mut received)
+    let Complete = result
+        .unwrap(std.net.read_exact_to(mut reader, mut received, list.len(response), until)) else {
+        fail("short TLS response")
+    }
+    assert(received == response)
+}
+
+fn object(mut dst: Bytes, size: u64) {
+    list.reserve(mut dst, size)
+    for i in 0u64 .. size {
+        list.push(mut dst, int.truncate((i * 31 + 7) ^ (i >> 11)))
+    }
+}
+
+fn fixture(op: String, size: u64) -> (Bytes, Bytes) {
+    if op == "handshake" {
+        assert(size == 0)
+        return ([], [])
+    }
+    let mut request: Bytes = []
+    let mut response: Bytes = []
+    if op == "probe" {
+        assert(size >= 3 && size <= std.tls_record.MAX_PLAINTEXT)
+        list.reserve(mut request, size)
+        list.reserve(mut response, size)
+        for i in 0u64 .. size - 1 {
+            list.push(mut request, int.truncate(65 + i % 26))
+            list.push(mut response, int.truncate(65 + (size - 2 - i) % 26))
+        }
+        list.push(mut request, 10)
+        list.push(mut response, 10)
+    } else {
+        assert(op == "get" || op == "put")
+        if op == "put" {
+            let head = "PUT /object HTTP/1.1\r\nHost: localhost\r\nContent-Length: \(size)\r\n\r\n"
+            list.append(mut request, string.as_bytes(head))
+            object(mut request, size)
+            list.append(mut response, b"HTTP/1.1 204 No Content\r\n\r\n")
+        } else {
+            list.append(
+                mut request,
+                b"GET /object HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+            )
+            let ok = "HTTP/1.1 200 OK\r\nContent-Length: \(size)\r\n\r\n"
+            list.append(mut response, string.as_bytes(ok))
+            object(mut response, size)
+        }
+    }
+    (take request, take response)
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    clock: Clock,
+    dir: Dir,
+    n: Net,
+) -> Result[(), Exit] waits {
+    let op = option.unwrap(args.get(argv, 0))
+    let standalone = op == "probe"
+    let handshake = op == "handshake"
+    let suite: u16 = result.unwrap(int.parse(option.unwrap(args.get(argv, 1))))
+    let size: u64 = result.unwrap(int.parse(option.unwrap(args.get(argv, 2))))
+    let count: u64 = result.unwrap(int.parse(option.unwrap(args.get(argv, 3))))
+    let port: u16 = result.unwrap(int.parse(option.unwrap(args.get(argv, 4))))
+    let connections: u64 = if standalone {
+        assert(args.len(argv) == 6)
+        result.unwrap(int.parse(option.unwrap(args.get(argv, 5))))
+    } else {
+        assert(args.len(argv) == 5)
+        1
+    }
+    assert(suite >= 1 && suite <= 3 && size <= 8388608 && connections > 0)
+    assert(
+        if handshake {
+            count == 1
+        } else {
+            size > 0 && count > 0
+        },
+    )
+    let mut pem: Bytes = []
+    result.unwrap(std.file.read(dir, mut pem, "ca.pem"))
+    let trust = Roots(take pem)
+    let (request, response) = fixture(op, size)
+    let mut received: Bytes = list.with_capacity(list.len(response))
+    let mut go: Bytes = list.with_capacity(1)
+    let until = At(clock, std.clock.deadline_after_ms(host.mono_ns(clock), 180000))
+    let mut handshake_ns = 0u64
+    let mut record_ns = 0u64
+    for _connection in 0u64 .. connections {
+        let socket = result.unwrap(host.connect(n, std.net.localhost(port), until))
+        if handshake {
+            gate(input, out, "READY\n", mut go)
+        }
+        let start = host.mono_ns(clock)
+        let (
+            take rd,
+            take wr,
+            proof,
+        ) = result
+            .unwrap(tls.connect_profiled(n, take socket, "localhost", trust, [], PublicWeb1, until))
+        handshake_ns += host.mono_ns(clock) - start
+        if handshake {
+            gate(input, out, "STOP\n", mut go)
+        }
+        assert(proof.version == std.tls_record.TLS13_VERSION && proof.cipher == 0x1300 + suite)
+        assert(proof.group == Some(29) && proof.authentication == PrivatePkix)
+        assert(!proof.resumed && !proof.early_data)
+        if !handshake {
+            let mut reader = take rd
+            let mut writer = take wr
+            transfer(mut reader, mut writer, request, response, mut received, until)
+            if !standalone {
+                gate(input, out, "READY\n", mut go)
+            }
+            let begin = host.mono_ns(clock)
+            for _i in 0u64 .. count {
+                transfer(mut reader, mut writer, request, response, mut received, until)
+            }
+            record_ns += host.mono_ns(clock) - begin
+            if !standalone {
+                gate(input, out, "STOP\n", mut go)
+            }
+        }
+    }
+    if standalone {
+        let payload = size * count * connections
+        result
+            .unwrap(stdout.write(
+            out, "{\"tls\":772,\"cipher\":\(0x1300 + suite),\"handshakes\":\(connections),\"handshake_ns\":\(handshake_ns),\"bytes_each_way\":\(payload),\"roundtrip_ns\":\(record_ns),\"verified\":true}\n",
+        ))
+    } else {
+        let ns = if handshake {
+            handshake_ns
+        } else {
+            record_ns
+        }
+        result.unwrap(stdout.write(out, "DONE \(ns)\nRESULT \(count) \(size * count) 1 \(suite)\n"))
+    }
+    Ok(())
+}
