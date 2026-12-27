@@ -48,6 +48,7 @@ jobs:
         hirsel.ai/tls12@1/laws/tls12_prf_kat_sha256_and_sha384
         hirsel.ai/tls12@1/laws/tls12_record_aad_nonces_and_policy
         hirsel.ai/tls12@1/laws/tls12_server_hello_downgrade_and_fsm
+        hirsel.ai/proxy@1/laws/v2_ascii_and_utf8_at_word_boundaries
       floors: '{"proxy":12,"tls12":6}'
       corpus: |-
         tls12 --exact hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
