@@ -152,7 +152,7 @@ fn parse_v1_ip4(token: Bytes) -> Result[(u8, u8, u8, u8), Error] noalloc {
     }
     match ip {
         V4(a, b, c, d) => Ok((a, b, c, d)),
-        _ => Error(InvalidAddress),
+        V6(..) => Error(InvalidAddress),
     }
 }
 
@@ -168,7 +168,7 @@ fn parse_v1_ip6(token: Bytes) -> Result[(u16, u16, u16, u16, u16, u16, u16, u16)
     }
     match ip {
         V6(s0, s1, s2, s3, s4, s5, s6, s7) => Ok((s0, s1, s2, s3, s4, s5, s6, s7)),
-        _ => Error(InvalidAddress),
+        V4(..) => Error(InvalidAddress),
     }
 }
 

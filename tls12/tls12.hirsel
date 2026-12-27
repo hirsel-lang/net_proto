@@ -1143,6 +1143,11 @@ pub fn client_step(
 pub fn client_ccs(stage: ClientStage12) -> Result[ClientStage12, Tls12Error] noalloc {
     match stage {
         AwaitServerCcs => Ok(AwaitServerFinished),
-        _ => Error(UnexpectedMessage),
+        AwaitServerHello
+            | AwaitCertificate
+            | AwaitServerKeyExchange
+            | AwaitServerHelloDone
+            | AwaitServerFinished
+            | ClientComplete => Error(UnexpectedMessage),
     }
 }

@@ -249,7 +249,22 @@ fn auto_detect_and_incremental_streaming() -> Result[(), ()] {
             Error(proxy.Incomplete(need)) => {
                 assert(need >= 1 && i + need <= v1_len)
             },
-            _ => return Error(()),
+            Ok(..)
+                | Error(
+                    proxy.Incomplete(..)
+                        | proxy.InvalidSignature
+                        | proxy.InvalidVersion
+                        | proxy.InvalidCommand
+                        | proxy.InvalidFamily
+                        | proxy.InvalidProtocol
+                        | proxy.InvalidAddress
+                        | proxy.InvalidPort
+                        | proxy.InvalidLineEnding
+                        | proxy.Truncated
+                        | proxy.InvalidTlv
+                        | proxy.BadCrc32c
+                        | proxy.LimitExceeded,
+                ) => return Error(()),
         }
         list.push(mut v1_buf, v1_wire[i])
     }
@@ -1107,7 +1122,19 @@ fn v2_undefined_transports_are_refused() -> Result[(), ()] {
             match proxy.parse_header(packet) {
                 Ok(_) => assert(defined),
                 Error(InvalidFamily) | Error(InvalidProtocol) => assert(!defined),
-                Error(_) => return Error(()),
+                Error(
+                    proxy.Incomplete(..)
+                        | proxy.InvalidSignature
+                        | proxy.InvalidVersion
+                        | proxy.InvalidCommand
+                        | proxy.InvalidAddress
+                        | proxy.InvalidPort
+                        | proxy.InvalidLineEnding
+                        | proxy.Truncated
+                        | proxy.InvalidTlv
+                        | proxy.BadCrc32c
+                        | proxy.LimitExceeded,
+                ) => return Error(()),
             }
         }
     }
@@ -1525,7 +1552,20 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                         == Error(proxy.InvalidTlv),
                 )
             },
-            Error(_) => return Error(()),
+            Error(
+                proxy.Incomplete(..)
+                    | proxy.InvalidSignature
+                    | proxy.InvalidVersion
+                    | proxy.InvalidCommand
+                    | proxy.InvalidFamily
+                    | proxy.InvalidProtocol
+                    | proxy.InvalidAddress
+                    | proxy.InvalidPort
+                    | proxy.InvalidLineEnding
+                    | proxy.Truncated
+                    | proxy.BadCrc32c
+                    | proxy.LimitExceeded,
+            ) => return Error(()),
         }
 
         let reg_ssl = proxy.is_registered_ssl_sub_tlv_type(tag)
@@ -1580,7 +1620,20 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                         == Error(proxy.InvalidTlv),
                 )
             },
-            Error(_) => return Error(()),
+            Error(
+                proxy.Incomplete(..)
+                    | proxy.InvalidSignature
+                    | proxy.InvalidVersion
+                    | proxy.InvalidCommand
+                    | proxy.InvalidFamily
+                    | proxy.InvalidProtocol
+                    | proxy.InvalidAddress
+                    | proxy.InvalidPort
+                    | proxy.InvalidLineEnding
+                    | proxy.Truncated
+                    | proxy.BadCrc32c
+                    | proxy.LimitExceeded,
+            ) => return Error(()),
         }
     }
     Ok(())
@@ -1665,7 +1718,22 @@ fn adversarial_wire_fuzzing_and_malformed_inputs() -> Result[(), ()] {
     for cut in 0u64 .. crc_len {
         match proxy.parse_header(list.slice(crc_wire, 0, cut)) {
             Error(proxy.Incomplete(need)) => assert(need >= 1 && cut + need <= crc_len),
-            _ => return Error(()),
+            Ok(..)
+                | Error(
+                    proxy.Incomplete(..)
+                        | proxy.InvalidSignature
+                        | proxy.InvalidVersion
+                        | proxy.InvalidCommand
+                        | proxy.InvalidFamily
+                        | proxy.InvalidProtocol
+                        | proxy.InvalidAddress
+                        | proxy.InvalidPort
+                        | proxy.InvalidLineEnding
+                        | proxy.Truncated
+                        | proxy.InvalidTlv
+                        | proxy.BadCrc32c
+                        | proxy.LimitExceeded,
+                ) => return Error(()),
         }
     }
     for pos in 0u64 .. crc_len {

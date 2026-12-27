@@ -249,7 +249,7 @@ pub fn ip4_to_addr(addr: Ip4Addr) -> Addr noalloc {
 pub fn addr_to_ip4(addr: Addr) -> Option[Ip4Addr] noalloc {
     match addr.ip {
         V4(a, b, c, d) => Some(Ip4Addr(a: a, b: b, c: c, d: d, port: addr.port)),
-        _ => None,
+        V6(..) => None,
     }
 }
 
@@ -277,7 +277,7 @@ pub fn addr_to_ip6(addr: Addr) -> Option[Ip6Addr] noalloc {
                 port: addr.port,
             ))
         },
-        _ => None,
+        V4(..) => None,
     }
 }
 

@@ -76,10 +76,11 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u
     } else {
         match parse_tlvs(mut tlvs, header_bytes, V2_FIXED_LEN + addr_len, limits) {
             Ok(crc) => crc,
-            Error(Truncated) | Error(InvalidTlv) if command == Local => {
-                return Ok((v2_local(), total_len))
+            Error(e) => return if command == Local && (e == Truncated || e == InvalidTlv) {
+                Ok((v2_local(), total_len))
+            } else {
+                Error(e)
             },
-            Error(e) => return Error(e),
         }
     }
     let header = V2Header(
