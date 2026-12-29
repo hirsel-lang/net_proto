@@ -69,6 +69,15 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u
     if body_len < addr_len || command == Local && body_len == 0 {
         return Ok((v2_local(), total_len))
     }
+    if body_len == addr_len {
+        let header = V2Header(
+            command: command,
+            endpoint: parse_v2_endpoint(input, fam_proto),
+            tlvs: [],
+            crc32c: false,
+        )
+        return Ok((take header, total_len))
+    }
     let header_bytes = list.slice(input, 0, total_len)
     let mut tlvs: List[Tlv] = list.new()
     let has_crc = if body_len == addr_len {
