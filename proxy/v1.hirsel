@@ -1,3 +1,15 @@
+const V1_PREFIX_LO: u32 = 0x584f5250u32
+
+const V1_PREFIX_HI: u16 = 0x2059u16
+
+const V1_UNKN: u32 = 0x4e4b4e55u32
+
+const V1_OW: u16 = 0x574fu16
+
+const V1_TCP4: u32 = 0x34504354u32
+
+const V1_TCP6: u32 = 0x36504354u32
+
 /// Decodes a PROXY protocol v1 text header at the start of input using
 /// default_limits().
 pub fn parse_v1(input: Bytes) -> Result[(V1Endpoint, u64), Error] {
@@ -16,10 +28,16 @@ pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(V1Endpoint,
     if n == 0 {
         return Error(Incomplete(V1_MIN_LEN))
     }
-    let prefix = b"PROXY "
-    let prefix_check = order.min(n, list.len(prefix))
-    if list.slice(input, 0, prefix_check) != list.slice(prefix, 0, prefix_check) {
-        return Error(InvalidSignature)
+    if n >= 6 {
+        if (list.word_le(input, 0) : u32) != V1_PREFIX_LO
+            || (list.word_le(input, 4) : u16) != V1_PREFIX_HI {
+            return Error(InvalidSignature)
+        }
+    } else {
+        let prefix = b"PROXY "
+        if input != list.slice(prefix, 0, n) {
+            return Error(InvalidSignature)
+        }
     }
     if max_len < V1_MIN_LEN {
         return Error(LimitExceeded)
@@ -67,18 +85,34 @@ pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(V1Endpoint,
         return Error(InvalidProtocol)
     }
     // UNKNOWN (short form or with ignored trailing ASCII fields before CRLF).
-    if body_len == 7 && list.starts_with(body, b"UNKNOWN")
-        || body_len >= 8 && list.starts_with(body, b"UNKNOWN ") {
+    if body_len >= 7
+        && (list.word_le(body, 0) : u32) == V1_UNKN
+        && (list.word_le(body, 4) : u16) == V1_OW
+        && body[6] == b'N'
+        && (body_len == 7 || body[7] == b' ') {
         return Ok((V1Unknown, consumed))
     }
     // TCP4 or TCP6 followed by exactly one space and 4 space-separated tokens.
-    let is_v4 = if body_len >= 5 && list.starts_with(body, b"TCP4 ") {
+    if body_len < 4 {
+        return Error(InvalidProtocol)
+    }
+    let proto: u32 = list.word_le(body, 0)
+    let is_v4 = if proto == V1_TCP4 {
+        if body_len == 4 {
+            return Error(InvalidAddress)
+        }
+        if body[4] != b' ' {
+            return Error(InvalidProtocol)
+        }
         true
-    } else if body_len >= 5 && list.starts_with(body, b"TCP6 ") {
+    } else if proto == V1_TCP6 {
+        if body_len == 4 {
+            return Error(InvalidAddress)
+        }
+        if body[4] != b' ' {
+            return Error(InvalidProtocol)
+        }
         false
-    } else if body_len == 4
-        && (list.starts_with(body, b"TCP4") || list.starts_with(body, b"TCP6")) {
-        return Error(InvalidAddress)
     } else {
         return Error(InvalidProtocol)
     }

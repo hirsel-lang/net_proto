@@ -49,7 +49,8 @@ jobs:
         hirsel.ai/tls12@1/laws/tls12_record_aad_nonces_and_policy
         hirsel.ai/tls12@1/laws/tls12_server_hello_downgrade_and_fsm
         hirsel.ai/proxy@1/laws/v2_ascii_and_utf8_at_word_boundaries
-      floors: '{"proxy":12,"tls12":6}'
+        hirsel.ai/proxy@1/laws/v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed
+      floors: '{"proxy":14,"tls12":6}'
       corpus: |-
         tls12 --exact hirsel.ai/tls12@1/laws/rfc5246_server_flight_transitions
         proxy --exact hirsel.ai/proxy@1/laws/v2_aws_nlb_crc32c_real_vectors

@@ -1828,3 +1828,259 @@ fn adversarial_wire_fuzzing_and_malformed_inputs() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[(), ()] {
+    let ip4_pair = proxy.Ip4Pair(
+        src: proxy.ip4_addr(192, 0, 2, 17, 51234),
+        dst: proxy.ip4_addr(198, 51, 100, 99, 443),
+    )
+    let ip6_pair = proxy.Ip6Pair(
+        src: proxy.ip6_addr(0x2001, 0x0db8, 0x1122, 0x3344, 0x5566, 0x7788, 0x99aa, 0xbbcc, 42123),
+        dst: proxy.ip6_addr(0xfedc, 0xba98, 0x7654, 0x3210, 0x0102, 0x0304, 0x0506, 0x0708, 8443),
+    )
+    let valid_headers: Inline[
+        (proxy.V2Header, u64),
+        4,
+    ] = [
+        (
+            proxy.V2Header(
+                command: proxy.Proxy,
+                endpoint: proxy.V2Tcp4(ip4_pair),
+                tlvs: [],
+                crc32c: false,
+            ),
+            28,
+        ),
+        (
+            proxy.V2Header(
+                command: proxy.Proxy,
+                endpoint: proxy.V2Udp4(ip4_pair),
+                tlvs: [],
+                crc32c: false,
+            ),
+            28,
+        ),
+        (
+            proxy.V2Header(
+                command: proxy.Proxy,
+                endpoint: proxy.V2Tcp6(ip6_pair),
+                tlvs: [],
+                crc32c: false,
+            ),
+            52,
+        ),
+        (
+            proxy.V2Header(
+                command: proxy.Proxy,
+                endpoint: proxy.V2Udp6(ip6_pair),
+                tlvs: [],
+                crc32c: false,
+            ),
+            52,
+        ),
+    ]
+    let trailer = b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"
+    for (expected, expected_len) in valid_headers {
+        let Ok(wire) = proxy.encode_v2(clone(expected)) else {
+            return Error(())
+        }
+        assert(list.len(wire) == expected_len)
+        let exact: Result[(proxy.V2Header, u64), proxy.Error] = Ok((clone(expected), expected_len))
+        assert(proxy.parse_v2(wire) == exact)
+        assert(proxy.parse_v2_with_limits(wire, proxy.default_limits()) == exact)
+
+        // Trailing payload bytes must leave consumed length at exactly 28 or 52.
+        let with_trailer = concat_bytes(wire, trailer)
+        assert(proxy.parse_v2(with_trailer) == exact)
+        assert(proxy.parse_v2_with_limits(with_trailer, proxy.default_limits()) == exact)
+
+        // Explicit max_header_len enforcement below and at the exact wire boundary.
+        let mut cap = 0u64
+        while cap < expected_len {
+            let tight = proxy.Limits(max_header_len: cap, max_tlvs: 64, max_tlv_value_len: 536)
+            assert(proxy.parse_v2_with_limits(wire, tight) == Error(proxy.LimitExceeded))
+            assert(proxy.parse_v2_with_limits(with_trailer, tight) == Error(proxy.LimitExceeded))
+            cap += if cap < 18 || cap + 4 >= expected_len {
+                1
+            } else {
+                7
+            }
+        }
+        let exact_lim = proxy.Limits(
+            max_header_len: expected_len,
+            max_tlvs: 64,
+            max_tlv_value_len: 536,
+        )
+        assert(proxy.parse_v2_with_limits(wire, exact_lim) == exact)
+        assert(proxy.parse_v2_with_limits(with_trailer, exact_lim) == exact)
+
+        // Precedence: bad signature beats max_header_len, while LimitExceeded beats short body.
+        let tight_one_below = proxy.Limits(
+            max_header_len: expected_len - 1,
+            max_tlvs: 64,
+            max_tlv_value_len: 536,
+        )
+        let mut bad_sig_tight = clone(wire)
+        bad_sig_tight[11] = bad_sig_tight[11] ^ 0x01
+        assert(
+            proxy.parse_v2_with_limits(bad_sig_tight, tight_one_below)
+                == Error(proxy.InvalidSignature),
+        )
+        assert(
+            proxy.parse_v2_with_limits(list.slice(wire, 0, expected_len - 1), tight_one_below)
+                == Error(proxy.LimitExceeded),
+        )
+
+        // Every prefix truncation 0..expected_len returns Incomplete(exact_need).
+        let mut cut = 0u64
+        while cut < expected_len {
+            let need = if cut < proxy.V2_FIXED_LEN {
+                proxy.V2_FIXED_LEN - cut
+            } else {
+                expected_len - cut
+            }
+            let prefix = list.slice(wire, 0, cut)
+            assert(proxy.parse_v2(prefix) == Error(proxy.Incomplete(need)))
+            assert(
+                proxy.parse_v2_with_limits(prefix, proxy.default_limits())
+                    == Error(proxy.Incomplete(need)),
+            )
+            cut += 1
+        }
+
+        // Flipping any signature byte 0..12 must be refused with InvalidSignature.
+        let mut sig_i = 0u64
+        while sig_i < 12 {
+            let mut mutated = clone(wire)
+            mutated[sig_i] = mutated[sig_i] ^ 0x80
+            assert(proxy.parse_v2(mutated) == Error(proxy.InvalidSignature))
+            assert(
+                proxy.parse_v2_with_limits(mutated, proxy.default_limits())
+                    == Error(proxy.InvalidSignature),
+            )
+            sig_i += 1
+        }
+
+        // Mutating ver_cmd (byte 12): invalid versions, invalid commands, and LOCAL command.
+        let bad_versions: Inline[u8, 4] = [0x01, 0x11, 0x31, 0xf1]
+        for vc in bad_versions {
+            let mut mutated = clone(wire)
+            mutated[12] = vc
+            assert(proxy.parse_v2(mutated) == Error(proxy.InvalidVersion))
+            assert(
+                proxy.parse_v2_with_limits(mutated, proxy.default_limits())
+                    == Error(proxy.InvalidVersion),
+            )
+        }
+        let bad_commands: Inline[u8, 3] = [0x22, 0x23, 0x2f]
+        for vc in bad_commands {
+            let mut mutated = clone(wire)
+            mutated[12] = vc
+            assert(proxy.parse_v2(mutated) == Error(proxy.InvalidCommand))
+            assert(
+                proxy.parse_v2_with_limits(mutated, proxy.default_limits())
+                    == Error(proxy.InvalidCommand),
+            )
+        }
+        let mut local_hdr = clone(wire)
+        local_hdr[12] = 0x20
+        let expected_local = proxy.V2Header(
+            command: proxy.Local,
+            endpoint: clone(expected.endpoint),
+            tlvs: [],
+            crc32c: false,
+        )
+        assert(proxy.parse_v2(local_hdr) == Ok((clone(expected_local), expected_len)))
+        assert(
+            proxy.parse_v2_with_limits(local_hdr, proxy.default_limits())
+                == Ok((expected_local, expected_len)),
+        )
+
+        // Mutating body_len (bytes 14..16): under-length, invalid TLV gap, and real TLV present.
+        let addr_len = expected_len - proxy.V2_FIXED_LEN
+        let bad_lens: Inline[u64, 5] = [0, 1, addr_len - 1, addr_len + 1, addr_len + 2]
+        for bl in bad_lens {
+            let mut mutated = clone(wire)
+            mutated[14] = int.truncate(bl >> 8)
+            mutated[15] = int.truncate(bl)
+            assert(proxy.parse_v2(mutated) == Error(proxy.Truncated))
+            assert(
+                proxy.parse_v2_with_limits(mutated, proxy.default_limits())
+                    == Error(proxy.Truncated),
+            )
+        }
+        let mut short_tlv = clone(wire)
+        let tlv_bl = addr_len + 3
+        short_tlv[14] = int.truncate(tlv_bl >> 8)
+        short_tlv[15] = int.truncate(tlv_bl)
+        assert(proxy.parse_v2(short_tlv) == Error(proxy.Incomplete(3)))
+        let with_noop_tlv = concat_bytes(short_tlv, b"\x04\x00\x00")
+        let expected_tlv = proxy.V2Header(
+            command: proxy.Proxy,
+            endpoint: clone(expected.endpoint),
+            tlvs: [proxy.Noop([])],
+            crc32c: false,
+        )
+        assert(proxy.parse_v2(with_noop_tlv) == Ok((clone(expected_tlv), expected_len + 3)))
+        assert(
+            proxy.parse_v2_with_limits(with_noop_tlv, proxy.default_limits())
+                == Ok((expected_tlv, expected_len + 3)),
+        )
+    }
+
+    // Exhaustively sweep all 256 fam_proto byte values on both 28-byte and 52-byte buffers.
+    let Ok(
+        wire4,
+    ) = proxy
+        .encode_v2(proxy.V2Header(
+        command: proxy.Proxy,
+        endpoint: proxy.V2Tcp4(ip4_pair),
+        tlvs: [],
+        crc32c: false,
+    )) else {
+        return Error(())
+    }
+    let Ok(
+        wire6,
+    ) = proxy
+        .encode_v2(proxy.V2Header(
+        command: proxy.Proxy,
+        endpoint: proxy.V2Tcp6(ip6_pair),
+        tlvs: [],
+        crc32c: false,
+    )) else {
+        return Error(())
+    }
+    let mut fp_u64 = 0u64
+    while fp_u64 < 256 {
+        let fp: u8 = int.truncate(fp_u64)
+        let mut m4 = clone(wire4)
+        m4[13] = fp
+        let mut m6 = clone(wire6)
+        m6[13] = fp
+        assert(proxy.parse_v2(m4) == proxy.parse_v2_with_limits(m4, proxy.default_limits()))
+        assert(proxy.parse_v2(m6) == proxy.parse_v2_with_limits(m6, proxy.default_limits()))
+        if (fp & 0xf0) > 0x30 {
+            assert(proxy.parse_v2(m4) == Error(proxy.InvalidFamily))
+            assert(proxy.parse_v2(m6) == Error(proxy.InvalidFamily))
+        } else if fp != 0x00
+            && fp != 0x11
+            && fp != 0x12
+            && fp != 0x21
+            && fp != 0x22
+            && fp != 0x31
+            && fp != 0x32 {
+            assert(proxy.parse_v2(m4) == Error(proxy.InvalidProtocol))
+            assert(proxy.parse_v2(m6) == Error(proxy.InvalidProtocol))
+        } else if fp == 0x21 || fp == 0x22 {
+            assert(proxy.parse_v2(m4) == Error(proxy.Truncated))
+            assert(result.is_ok(proxy.parse_v2(m6)))
+        } else if fp == 0x31 || fp == 0x32 {
+            assert(proxy.parse_v2(m4) == Error(proxy.Truncated))
+            assert(proxy.parse_v2(m6) == Error(proxy.Truncated))
+        }
+        fp_u64 += 1
+    }
+    Ok(())
+}
