@@ -74,6 +74,7 @@ pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u
     let has_crc = if body_len == addr_len {
         false
     } else {
+        list.reserve(mut tlvs, 8)
         match parse_tlvs(mut tlvs, header_bytes, V2_FIXED_LEN + addr_len, limits) {
             Ok(crc) => crc,
             Error(e) => return if command == Local && (e == Truncated || e == InvalidTlv) {
