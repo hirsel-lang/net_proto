@@ -536,13 +536,14 @@ fn v2_families_commands_and_unix_paths() -> Result[(), ()] {
     let Ok((h_unspec, n_unspec)) = proxy.parse_v2(unspec_wire) else {
         return Error(())
     }
+    let decoded_unspec = proxy.decode_tlvs(h_unspec.tlvs)
     assert(
         n_unspec == 21
             && h_unspec.command == proxy.Proxy
             && h_unspec.endpoint == proxy.V2Unspec
             && !h_unspec.crc32c
-            && list.len(h_unspec.tlvs) == 1
-            && h_unspec.tlvs[0] == proxy.Noop(b"hi"),
+            && list.len(decoded_unspec) == 1
+            && decoded_unspec[0] == proxy.Noop(b"hi"),
     )
     assert(proxy.encode_v2(h_unspec) == Ok(unspec_wire))
 
@@ -554,7 +555,7 @@ fn v2_families_commands_and_unix_paths() -> Result[(), ()] {
             src: proxy.ip4_addr(10, 0, 0, 1, 5300),
             dst: proxy.ip4_addr(10, 0, 0, 2, 53),
         )),
-        tlvs: list.new(),
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: false,
     )
     let Ok(udp4_wire) = proxy.encode_v2(clone(udp4)) else {
@@ -570,7 +571,7 @@ fn v2_families_commands_and_unix_paths() -> Result[(), ()] {
             src: proxy.ip6_addr(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1, 51820),
             dst: proxy.ip6_addr(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2, 443),
         )),
-        tlvs: list.new(),
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: false,
     )
     let Ok(udp6_wire) = proxy.encode_v2(clone(udp6)) else {
@@ -582,19 +583,15 @@ fn v2_families_commands_and_unix_paths() -> Result[(), ()] {
     // UNIX STREAM with POSIX path, abstract socket, unnamed socket, and trailing junk after NUL.
     let mut unix_tlvs: List[proxy.Tlv] = list.new()
     list.push(mut unix_tlvs, proxy.Alpn(b"h2"))
-    let unix_hdr = proxy.V2Header(
-        command: proxy.Proxy,
-        endpoint: proxy
-            .V2UnixStream(proxy.UnixPair(
-            src: b"/var/run/client.sock",
-            dst: b"\x00abstract-server",
-        )),
-        tlvs: take unix_tlvs,
-        crc32c: false,
-    )
+    let unix_ep = proxy
+        .V2UnixStream(proxy.UnixPair(src: b"/var/run/client.sock", dst: b"\x00abstract-server"))
+    let Ok(unix_hdr) = proxy.v2_header(proxy.Proxy, unix_ep, unix_tlvs, false) else {
+        return Error(())
+    }
     let Ok(unix_wire) = proxy.encode_v2(clone(unix_hdr)) else {
         return Error(())
     }
+    assert(proxy.encode_v2_parts(proxy.Proxy, unix_ep, unix_tlvs, false) == Ok(clone(unix_wire)))
     assert(list.len(unix_wire) == 16 + 216 + 5)
     assert(unix_wire[13] == 0x31)
     assert(proxy.parse_header(unix_wire) == Ok((proxy.V2(unix_hdr), 237u64)))
@@ -604,7 +601,7 @@ fn v2_families_commands_and_unix_paths() -> Result[(), ()] {
     let unix_dgram = proxy.V2Header(
         command: proxy.Proxy,
         endpoint: proxy.V2UnixDgram(proxy.UnixPair(src: clone(full_108), dst: b"")),
-        tlvs: list.new(),
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: false,
     )
     let Ok(unix_dgram_wire) = proxy.encode_v2(clone(unix_dgram)) else {
@@ -649,9 +646,14 @@ fn v2_aws_nlb_crc32c_real_vectors() -> Result[(), ()] {
     )
     assert(proxy.compute_v2_crc32c(vpce_example, 31) == Ok(0xe8d6892du32))
     assert(proxy.find_unknown_tlv(h1.tlvs, 0xea) == Some(b"\x01vpce-08d2bf15fac5001c9"))
-    assert(list.len(h1.tlvs) == 2 && h1.tlvs[1] == proxy.Noop(repeat_byte(0, 36)))
+    let h1_tlvs = proxy.decode_tlvs(h1.tlvs)
+    assert(list.len(h1_tlvs) == 2 && h1_tlvs[1] == proxy.Noop(repeat_byte(0, 36)))
     // Exact byte-for-byte deterministic round-trip including CRC32C recomputation!
     assert(proxy.encode_v2(h1) == Ok(clone(vpce_example)))
+    assert(
+        proxy.encode_v2_parts(h1.command, h1.endpoint, h1_tlvs, h1.crc32c)
+            == Ok(clone(vpce_example)),
+    )
 
     // Second live capture with CRC32C = 0xb9286fa6.
     let vpce_capture = from_hex(
@@ -771,26 +773,29 @@ fn v2_haproxy_ssl_and_all_tlvs() -> Result[(), ()] {
     list.push(mut tlvs, proxy.NetNs("prod-ns-01"))
     list.push(mut tlvs, proxy.Noop(b"\x00\x00"))
     list.push(mut tlvs, proxy.UnknownTlv(0xe5, b"custom"))
-    let rich = proxy.V2Header(
-        command: proxy.Proxy,
-        endpoint: proxy
-            .V2Tcp4(proxy.Ip4Pair(
-            src: proxy.ip4_addr(198, 51, 100, 10, 43210),
-            dst: proxy.ip4_addr(203, 0, 113, 20, 443),
-        )),
-        tlvs: take tlvs,
-        crc32c: true,
-    )
+    let rich_ep = proxy
+        .V2Tcp4(proxy.Ip4Pair(
+        src: proxy.ip4_addr(198, 51, 100, 10, 43210),
+        dst: proxy.ip4_addr(203, 0, 113, 20, 443),
+    ))
+    let Ok(rich) = proxy.v2_header(proxy.Proxy, rich_ep, tlvs, true) else {
+        return Error(())
+    }
     let Ok(rich_wire) = proxy.encode_v2(clone(rich)) else {
         return Error(())
     }
+    assert(proxy.encode_v2_parts(proxy.Proxy, rich_ep, tlvs, true) == Ok(clone(rich_wire)))
     let Ok((decoded, consumed)) = proxy.parse_v2(rich_wire) else {
         return Error(())
     }
     assert(consumed == list.len(rich_wire) && decoded == rich)
+    assert(proxy.decode_tlvs(decoded.tlvs) == tlvs)
     assert(proxy.find_alpn(decoded.tlvs) == Some(b"h2"))
     assert(proxy.find_authority(decoded.tlvs) == Some("api.example.com"))
-    assert(proxy.find_unique_id(decoded.tlvs) == Some(repeat_byte(0xab, 128)))
+    let Some(uid) = proxy.find_unique_id(decoded.tlvs) else {
+        return Error(())
+    }
+    assert(uid == repeat_byte(0xab, 128))
     assert(proxy.find_netns(decoded.tlvs) == Some("prod-ns-01"))
     assert(proxy.find_unknown_tlv(decoded.tlvs, 0xe5) == Some(b"custom"))
     assert(decoded.crc32c)
@@ -802,6 +807,8 @@ fn v2_haproxy_ssl_and_all_tlvs() -> Result[(), ()] {
     assert(proxy.find_ssl_group(dssl) == Some("secp256r1"))
     assert(proxy.find_ssl_sig_scheme(dssl) == Some("rsa_pss_rsae_sha256"))
     assert(proxy.find_ssl_client_cert(dssl) == Some(b"\x30\x82\x01\x0a\x02\x01\x00"))
+    let owned_ssl = proxy.decode_ssl_info(dssl)
+    assert(list.len(owned_ssl.sub_tlvs) == 9)
     assert(proxy.encode_v2(decoded) == Ok(rich_wire))
 
     // Large client cert header (> 536 default cap) succeeds when Limits are raised.
@@ -818,16 +825,20 @@ fn v2_haproxy_ssl_and_all_tlvs() -> Result[(), ()] {
             sub_tlvs: take big_subs,
         )),
     )
-    let big_hdr = proxy.V2Header(
-        command: proxy.Proxy,
-        endpoint: proxy
+    let Ok(
+        big_hdr,
+    ) = proxy.v2_header(
+        proxy.Proxy,
+        proxy
             .V2Tcp4(proxy.Ip4Pair(
             src: proxy.ip4_addr(10, 1, 2, 3, 12345),
             dst: proxy.ip4_addr(10, 4, 5, 6, 443),
         )),
-        tlvs: take big_tlvs,
-        crc32c: false,
-    )
+        big_tlvs,
+        false,
+    ) else {
+        return Error(())
+    }
     let Ok(big_wire) = proxy.encode_v2(clone(big_hdr)) else {
         return Error(())
     }
@@ -1061,8 +1072,9 @@ fn v2_local_blocks_are_accepted_or_skipped() -> Result[(), ()] {
             return Error(())
         }
         assert(h.command == proxy.Local && n == 16 + list.len(block))
-        assert(list.len(h.tlvs) == tlvs && (h.endpoint != proxy.V2Unspec) == addressed)
-        assert(tlvs == 0 || h.tlvs[0] == proxy.Alpn(b"\xaa"))
+        let dec_tlvs = proxy.decode_tlvs(h.tlvs)
+        assert(list.len(dec_tlvs) == tlvs && (h.endpoint != proxy.V2Unspec) == addressed)
+        assert(tlvs == 0 || dec_tlvs[0] == proxy.Alpn(b"\xaa"))
     }
     let skipped: List[
         (u8, Bytes),
@@ -1163,7 +1175,7 @@ fn encode_validation_and_round_trip_laws() -> Result[(), ()] {
             .encode_v2(proxy.V2Header(
             command: proxy.Proxy,
             endpoint: proxy.V2UnixStream(proxy.UnixPair(src: repeat_byte(b'x', 109), dst: b"/ok")),
-            tlvs: list.new(),
+            tlvs: proxy.v2_tlvs_empty(),
             crc32c: false,
         ))
             == Error(proxy.InvalidAddress),
@@ -1173,7 +1185,7 @@ fn encode_validation_and_round_trip_laws() -> Result[(), ()] {
             .encode_v2(proxy.V2Header(
             command: proxy.Proxy,
             endpoint: proxy.V2UnixStream(proxy.UnixPair(src: b"/tmp/a\x00junk", dst: b"/ok")),
-            tlvs: list.new(),
+            tlvs: proxy.v2_tlvs_empty(),
             crc32c: false,
         ))
             == Error(proxy.InvalidAddress),
@@ -1183,45 +1195,30 @@ fn encode_validation_and_round_trip_laws() -> Result[(), ()] {
             .encode_v2(proxy.V2Header(
             command: proxy.Proxy,
             endpoint: proxy.V2UnixDgram(proxy.UnixPair(src: b"\x00abstract\x00", dst: b"")),
-            tlvs: list.new(),
+            tlvs: proxy.v2_tlvs_empty(),
             crc32c: false,
         ))
             == Error(proxy.InvalidAddress),
     )
     let mut bad_uid: List[proxy.Tlv] = list.new()
     list.push(mut bad_uid, proxy.UniqueId(repeat_byte(1, 129)))
+    assert(proxy.v2_tlvs(bad_uid) == Error(proxy.InvalidTlv))
     assert(
-        proxy
-            .encode_v2(proxy.V2Header(
-            command: proxy.Local,
-            endpoint: proxy.V2Unspec,
-            tlvs: take bad_uid,
-            crc32c: false,
-        ))
+        proxy.encode_v2_parts(proxy.Local, proxy.V2Unspec, bad_uid, false)
             == Error(proxy.InvalidTlv),
     )
     let mut bad_unk: List[proxy.Tlv] = list.new()
     list.push(mut bad_unk, proxy.UnknownTlv(proxy.TLV_ALPN, b"h2"))
+    assert(proxy.v2_tlvs(bad_unk) == Error(proxy.InvalidTlv))
     assert(
-        proxy
-            .encode_v2(proxy.V2Header(
-            command: proxy.Local,
-            endpoint: proxy.V2Unspec,
-            tlvs: take bad_unk,
-            crc32c: false,
-        ))
+        proxy.encode_v2_parts(proxy.Local, proxy.V2Unspec, bad_unk, false)
             == Error(proxy.InvalidTlv),
     )
     let mut bad_crc_unk: List[proxy.Tlv] = list.new()
     list.push(mut bad_crc_unk, proxy.UnknownTlv(proxy.TLV_CRC32C, b"\x00\x00\x00\x00"))
+    assert(proxy.v2_tlvs(bad_crc_unk) == Error(proxy.InvalidTlv))
     assert(
-        proxy
-            .encode_v2(proxy.V2Header(
-            command: proxy.Local,
-            endpoint: proxy.V2Unspec,
-            tlvs: take bad_crc_unk,
-            crc32c: false,
-        ))
+        proxy.encode_v2_parts(proxy.Local, proxy.V2Unspec, bad_crc_unk, false)
             == Error(proxy.InvalidTlv),
     )
     let mut bad_ssl_subs: List[proxy.SslSubTlv] = list.new()
@@ -1236,26 +1233,16 @@ fn encode_validation_and_round_trip_laws() -> Result[(), ()] {
             sub_tlvs: take bad_ssl_subs,
         )),
     )
+    assert(proxy.v2_tlvs(bad_ssl_tlvs) == Error(proxy.InvalidTlv))
     assert(
-        proxy
-            .encode_v2(proxy.V2Header(
-            command: proxy.Local,
-            endpoint: proxy.V2Unspec,
-            tlvs: take bad_ssl_tlvs,
-            crc32c: false,
-        ))
+        proxy.encode_v2_parts(proxy.Local, proxy.V2Unspec, bad_ssl_tlvs, false)
             == Error(proxy.InvalidTlv),
     )
     let mut bad_ns: List[proxy.Tlv] = list.new()
     list.push(mut bad_ns, proxy.NetNs("café"))
+    assert(proxy.v2_tlvs(bad_ns) == Error(proxy.InvalidTlv))
     assert(
-        proxy
-            .encode_v2(proxy.V2Header(
-            command: proxy.Local,
-            endpoint: proxy.V2Unspec,
-            tlvs: take bad_ns,
-            crc32c: false,
-        ))
+        proxy.encode_v2_parts(proxy.Local, proxy.V2Unspec, bad_ns, false)
             == Error(proxy.InvalidTlv),
     )
 
@@ -1263,7 +1250,7 @@ fn encode_validation_and_round_trip_laws() -> Result[(), ()] {
     let v2_hdr = proxy.V2Header(
         command: proxy.Local,
         endpoint: proxy.V2Unspec,
-        tlvs: list.new(),
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: true,
     )
     let Ok(v2_crc_bytes) = proxy.encode_header(proxy.V2(clone(v2_hdr))) else {
@@ -1409,15 +1396,14 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
             for cmd in [proxy.Local, proxy.Proxy] {
                 for use_crc in [false, true] {
                     let tlv_count = next_u64(mut rng) % 5
-                    let hdr = proxy.V2Header(
-                        command: cmd,
-                        endpoint: clone(ep),
-                        tlvs: rand_tlvs(mut rng, tlv_count),
-                        crc32c: use_crc,
-                    )
+                    let raw_tlvs = rand_tlvs(mut rng, tlv_count)
+                    let Ok(hdr) = proxy.v2_header(cmd, ep, raw_tlvs, use_crc) else {
+                        return Error(())
+                    }
                     let Ok(wire) = proxy.encode_v2(clone(hdr)) else {
                         return Error(())
                     }
+                    assert(proxy.encode_v2_parts(cmd, ep, raw_tlvs, use_crc) == Ok(clone(wire)))
                     let expected_cmd_byte: u8 = match cmd {
                         Local => 0x20,
                         Proxy => 0x21,
@@ -1489,12 +1475,9 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                                     sub_tlvs: take subs,
                                 )),
                             )
-                            let hdr = proxy.V2Header(
-                                command: cmd,
-                                endpoint: proxy.V2Unspec,
-                                tlvs: take tlvs,
-                                crc32c: use_crc,
-                            )
+                            let Ok(hdr) = proxy.v2_header(cmd, proxy.V2Unspec, tlvs, use_crc) else {
+                                return Error(())
+                            }
                             let Ok(wire) = proxy.encode_header(proxy.V2(clone(hdr))) else {
                                 return Error(())
                             }
@@ -1505,7 +1488,7 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                             let Some(ssl) = proxy.find_ssl(dec.tlvs) else {
                                 return Error(())
                             }
-                            assert(ssl.flags == flags && ssl.verify == verify)
+                            assert(proxy.ssl_flags(ssl) == flags && proxy.ssl_verify(ssl) == verify)
                             assert(proxy.ssl_has_tls(ssl) == tls)
                             assert(proxy.ssl_has_cert_conn(ssl) == cert_in_conn)
                             assert(proxy.ssl_has_cert_sess(ssl) == cert_in_sess)
@@ -1526,12 +1509,9 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                 assert(!reg_top)
                 let mut tlvs: List[proxy.Tlv] = list.new()
                 list.push(mut tlvs, take tlv)
-                let h = proxy.V2Header(
-                    command: proxy.Proxy,
-                    endpoint: proxy.V2Unspec,
-                    tlvs: take tlvs,
-                    crc32c: false,
-                )
+                let Ok(h) = proxy.v2_header(proxy.Proxy, proxy.V2Unspec, tlvs, false) else {
+                    return Error(())
+                }
                 let Ok(wire) = proxy.encode_v2(clone(h)) else {
                     return Error(())
                 }
@@ -1541,14 +1521,9 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                 assert(reg_top)
                 let mut raw_tlvs: List[proxy.Tlv] = list.new()
                 list.push(mut raw_tlvs, proxy.UnknownTlv(tag, b"ab"))
+                assert(proxy.v2_tlvs(raw_tlvs) == Error(proxy.InvalidTlv))
                 assert(
-                    proxy
-                        .encode_v2(proxy.V2Header(
-                        command: proxy.Proxy,
-                        endpoint: proxy.V2Unspec,
-                        tlvs: take raw_tlvs,
-                        crc32c: false,
-                    ))
+                    proxy.encode_v2_parts(proxy.Proxy, proxy.V2Unspec, raw_tlvs, false)
                         == Error(proxy.InvalidTlv),
                 )
             },
@@ -1584,12 +1559,9 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                         sub_tlvs: take subs,
                     )),
                 )
-                let h = proxy.V2Header(
-                    command: proxy.Proxy,
-                    endpoint: proxy.V2Unspec,
-                    tlvs: take tlvs,
-                    crc32c: false,
-                )
+                let Ok(h) = proxy.v2_header(proxy.Proxy, proxy.V2Unspec, tlvs, false) else {
+                    return Error(())
+                }
                 let Ok(wire) = proxy.encode_v2(clone(h)) else {
                     return Error(())
                 }
@@ -1609,14 +1581,9 @@ fn exhaustive_and_randomized_round_trip_laws() -> Result[(), ()] {
                         sub_tlvs: take subs,
                     )),
                 )
+                assert(proxy.v2_tlvs(tlvs) == Error(proxy.InvalidTlv))
                 assert(
-                    proxy
-                        .encode_v2(proxy.V2Header(
-                        command: proxy.Proxy,
-                        endpoint: proxy.V2Unspec,
-                        tlvs: take tlvs,
-                        crc32c: false,
-                    ))
+                    proxy.encode_v2_parts(proxy.Proxy, proxy.V2Unspec, tlvs, false)
                         == Error(proxy.InvalidTlv),
                 )
             },
@@ -1678,7 +1645,7 @@ fn adversarial_wire_fuzzing_and_malformed_inputs() -> Result[(), ()] {
                 .V2(proxy.V2Header(
                 command: expected_cmd,
                 endpoint: proxy.V2Unspec,
-                tlvs: list.new(),
+                tlvs: proxy.v2_tlvs_empty(),
                 crc32c: false,
             ))
             assert(proxy.parse_header(pkt) == Ok((expected, 16u64)))
@@ -1701,16 +1668,20 @@ fn adversarial_wire_fuzzing_and_malformed_inputs() -> Result[(), ()] {
         )),
     )
     list.push(mut rich_tlvs, proxy.NetNs("ns0"))
-    let crc_hdr = proxy.V2Header(
-        command: proxy.Proxy,
-        endpoint: proxy
+    let Ok(
+        crc_hdr,
+    ) = proxy.v2_header(
+        proxy.Proxy,
+        proxy
             .V2Tcp4(proxy.Ip4Pair(
             src: proxy.ip4_addr(192, 0, 2, 10, 40000),
             dst: proxy.ip4_addr(198, 51, 100, 20, 443),
         )),
-        tlvs: take rich_tlvs,
-        crc32c: true,
-    )
+        rich_tlvs,
+        true,
+    ) else {
+        return Error(())
+    }
     let Ok(crc_wire) = proxy.encode_v2(clone(crc_hdr)) else {
         return Error(())
     }
@@ -1847,7 +1818,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
             proxy.V2Header(
                 command: proxy.Proxy,
                 endpoint: proxy.V2Tcp4(ip4_pair),
-                tlvs: [],
+                tlvs: proxy.v2_tlvs_empty(),
                 crc32c: false,
             ),
             28,
@@ -1856,7 +1827,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
             proxy.V2Header(
                 command: proxy.Proxy,
                 endpoint: proxy.V2Udp4(ip4_pair),
-                tlvs: [],
+                tlvs: proxy.v2_tlvs_empty(),
                 crc32c: false,
             ),
             28,
@@ -1865,7 +1836,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
             proxy.V2Header(
                 command: proxy.Proxy,
                 endpoint: proxy.V2Tcp6(ip6_pair),
-                tlvs: [],
+                tlvs: proxy.v2_tlvs_empty(),
                 crc32c: false,
             ),
             52,
@@ -1874,7 +1845,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
             proxy.V2Header(
                 command: proxy.Proxy,
                 endpoint: proxy.V2Udp6(ip6_pair),
-                tlvs: [],
+                tlvs: proxy.v2_tlvs_empty(),
                 crc32c: false,
             ),
             52,
@@ -1988,7 +1959,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
         let expected_local = proxy.V2Header(
             command: proxy.Local,
             endpoint: clone(expected.endpoint),
-            tlvs: [],
+            tlvs: proxy.v2_tlvs_empty(),
             crc32c: false,
         )
         assert(proxy.parse_v2(local_hdr) == Ok((clone(expected_local), expected_len)))
@@ -2016,12 +1987,11 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
         short_tlv[15] = int.truncate(tlv_bl)
         assert(proxy.parse_v2(short_tlv) == Error(proxy.Incomplete(3)))
         let with_noop_tlv = concat_bytes(short_tlv, b"\x04\x00\x00")
-        let expected_tlv = proxy.V2Header(
-            command: proxy.Proxy,
-            endpoint: clone(expected.endpoint),
-            tlvs: [proxy.Noop([])],
-            crc32c: false,
-        )
+        let Ok(
+            expected_tlv,
+        ) = proxy.v2_header(proxy.Proxy, expected.endpoint, [proxy.Noop([])], false) else {
+            return Error(())
+        }
         assert(proxy.parse_v2(with_noop_tlv) == Ok((clone(expected_tlv), expected_len + 3)))
         assert(
             proxy.parse_v2_with_limits(with_noop_tlv, proxy.default_limits())
@@ -2036,7 +2006,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
         .encode_v2(proxy.V2Header(
         command: proxy.Proxy,
         endpoint: proxy.V2Tcp4(ip4_pair),
-        tlvs: [],
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: false,
     )) else {
         return Error(())
@@ -2047,7 +2017,7 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
         .encode_v2(proxy.V2Header(
         command: proxy.Proxy,
         endpoint: proxy.V2Tcp6(ip6_pair),
-        tlvs: [],
+        tlvs: proxy.v2_tlvs_empty(),
         crc32c: false,
     )) else {
         return Error(())
@@ -2082,5 +2052,140 @@ fn v2_fixed_fast_path_enforces_limits_lengths_and_rejects_malformed() -> Result[
         }
         fp_u64 += 1
     }
+    Ok(())
+}
+
+@test
+fn v2_tlv_views_crc_placement_and_parts_encoding() -> Result[(), ()] {
+    // 1. CRC32C placed alone, at start, in middle, and at end of TLV block.
+    let mut crc_only = concat_bytes(make_v2_prefix(0x21, 0x00, 7), b"\x03\x00\x04\x00\x00\x00\x00")
+    let Ok(c0) = proxy.compute_v2_crc32c(crc_only, 19) else {
+        return Error(())
+    }
+    list.set_word_be(mut crc_only, 19, c0)
+    let Ok((h_only, n_only)) = proxy.parse_v2(crc_only) else {
+        return Error(())
+    }
+    assert(n_only == 23 && h_only.crc32c && proxy.v2_tlvs_is_empty(h_only.tlvs))
+    assert(proxy.encode_v2(h_only) == Ok(crc_only))
+
+    let mut crc_mid = concat_bytes(
+        make_v2_prefix(0x21, 0x00, 19),
+        b"\x01\x00\x02h2\x03\x00\x04\x00\x00\x00\x00\x30\x00\x04ns01",
+    )
+    let Ok(c1) = proxy.compute_v2_crc32c(crc_mid, 24) else {
+        return Error(())
+    }
+    list.set_word_be(mut crc_mid, 24, c1)
+    let Ok((h_mid, n_mid)) = proxy.parse_v2(crc_mid) else {
+        return Error(())
+    }
+    assert(
+        n_mid == 35
+            && h_mid.crc32c
+            && proxy.find_alpn(h_mid.tlvs) == Some(b"h2")
+            && proxy.find_netns(h_mid.tlvs) == Some("ns01"),
+    )
+    let Ok(re_mid) = proxy.encode_v2(clone(h_mid)) else {
+        return Error(())
+    }
+    assert(proxy.parse_v2(re_mid) == Ok((h_mid, 35u64)))
+
+    let mut crc_end = concat_bytes(
+        make_v2_prefix(0x21, 0x00, 12),
+        b"\x01\x00\x02h2\x03\x00\x04\x00\x00\x00\x00",
+    )
+    let Ok(c2) = proxy.compute_v2_crc32c(crc_end, 24) else {
+        return Error(())
+    }
+    list.set_word_be(mut crc_end, 24, c2)
+    let Ok((h_end, n_end)) = proxy.parse_v2(crc_end) else {
+        return Error(())
+    }
+    assert(n_end == 28 && h_end.crc32c && proxy.find_alpn(h_end.tlvs) == Some(b"h2"))
+    let Ok(re_end) = proxy.encode_v2(clone(h_end)) else {
+        return Error(())
+    }
+    assert(proxy.parse_v2(re_end) == Ok((h_end, 28u64)))
+
+    // 2. SIMD ASCII boundary sweep across 0..=40 bytes (1..3, 4..7, 8..15, 16..31, 32..40)
+    //    for NetNS and nested SSL ASCII sub-TLV mixed with UTF-8 CN.
+    for size in 1u64 ..= 40 {
+        let size_u16: u16 = int.narrow(size)
+        let mut wire = make_v2_prefix(0x21, 0x00, int.narrow(3 + size))
+        list.push(mut wire, proxy.TLV_NETNS)
+        list.put_word_be(mut wire, size_u16)
+        list.fill(mut wire, size, b'z')
+        let Ok((h, used)) = proxy.parse_v2(wire) else {
+            return Error(())
+        }
+        assert(used == list.len(wire) && proxy.encode_v2(h) == Ok(clone(wire)))
+        for pos in 0u64 .. size {
+            let mut bad = clone(wire)
+            bad[19 + pos] = 0x80
+            assert(proxy.parse_v2(bad) == Error(proxy.InvalidTlv))
+        }
+    }
+
+    // 3. Mixed UTF-8 CN + invalid ASCII sub-TLV inside SSL must still be rejected
+    //    (exercises fallback path when SSL sub-TLV block contains non-ASCII bytes).
+    let mixed_ssl_ok = proxy.encode_v2_parts(
+        proxy.Proxy,
+        proxy.V2Unspec,
+        [
+            proxy
+                .Ssl(proxy.SslInfo(
+                flags: proxy.SslFlags(tls: true, cert_in_conn: true, cert_in_sess: false),
+                verify: 0,
+                sub_tlvs: [
+                    proxy.SslVersion("TLSv1.3"),
+                    proxy.SslCn("café.example"),
+                    proxy.SslCipher("TLS_AES_256_GCM_SHA384"),
+                ],
+            )),
+        ],
+        true,
+    )
+    let Ok(mixed_wire) = mixed_ssl_ok else {
+        return Error(())
+    }
+    let Ok((h_mix, n_mix)) = proxy.parse_v2(mixed_wire) else {
+        return Error(())
+    }
+    assert(n_mix == list.len(mixed_wire))
+    let Some(ssl_mix) = proxy.find_ssl(h_mix.tlvs) else {
+        return Error(())
+    }
+    assert(
+        proxy.find_ssl_version(ssl_mix) == Some("TLSv1.3")
+            && proxy.find_ssl_cn(ssl_mix) == Some("café.example")
+            && proxy.find_ssl_cipher(ssl_mix) == Some("TLS_AES_256_GCM_SHA384"),
+    )
+    // Flip a byte in SslCipher to 0x80 (with recomputed CRC32C) -> must fail InvalidTlv.
+    let mut bad_cipher = clone(mixed_wire)
+    let last_idx = list.len(bad_cipher) - 1
+    bad_cipher[last_idx] = 0x80
+    let Ok(rc) = proxy.compute_v2_crc32c(bad_cipher, 19) else {
+        return Error(())
+    }
+    list.set_word_be(mut bad_cipher, 19, rc)
+    assert(proxy.parse_v2(bad_cipher) == Error(proxy.InvalidTlv))
+
+    // 4. encode_v2_parts error precedence: InvalidAddress beats InvalidTlv,
+    //    InvalidTlv beats LimitExceeded, and total body > 65535 yields LimitExceeded.
+    let bad_ep = proxy.V2UnixStream(proxy.UnixPair(src: repeat_byte(b'x', 109), dst: b"/ok"))
+    assert(
+        proxy.encode_v2_parts(proxy.Proxy, bad_ep, [proxy.NetNs("café")], false)
+            == Error(proxy.InvalidAddress),
+    )
+    let big_tlv = proxy.Noop(repeat_byte(0, 65535))
+    assert(
+        proxy.encode_v2_parts(proxy.Proxy, proxy.V2Unspec, [clone(big_tlv)], false)
+            == Error(proxy.LimitExceeded),
+    )
+    assert(
+        proxy.encode_v2_parts(proxy.Proxy, proxy.V2Unspec, [big_tlv, proxy.NetNs("café")], false)
+            == Error(proxy.InvalidTlv),
+    )
     Ok(())
 }

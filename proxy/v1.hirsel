@@ -133,48 +133,28 @@ pub fn parse_v1_with_limits(input: Bytes, limits: Limits) -> Result[(V1Endpoint,
     let src_port_bytes = list.slice(rest, s2 + 1, s3)
     let dst_port_bytes = list.slice(rest, s3 + 1, rest_len)
     if is_v4 {
-        let (sa, sb, sc, sd) = parse_v1_ip4(src_ip_bytes)?
-        let (da, db, dc, dd) = parse_v1_ip4(dst_ip_bytes)?
+        let src_ip = parse_v1_ip4(src_ip_bytes)?
+        let dst_ip = parse_v1_ip4(dst_ip_bytes)?
         let src_port = parse_v1_port(src_port_bytes)?
         let dst_port = parse_v1_port(dst_port_bytes)?
         let endpoint = V1Tcp4(Ip4Pair(
-            src: Ip4Addr(a: sa, b: sb, c: sc, d: sd, port: src_port),
-            dst: Ip4Addr(a: da, b: db, c: dc, d: dd, port: dst_port),
+            src: Ip4Addr(ip: src_ip, port: src_port),
+            dst: Ip4Addr(ip: dst_ip, port: dst_port),
         ))
         return Ok((endpoint, consumed))
     }
-    let (s0, s1, s2, s3, s4, s5, s6, s7) = parse_v1_ip6(src_ip_bytes)?
-    let (d0, d1, d2, d3, d4, d5, d6, d7) = parse_v1_ip6(dst_ip_bytes)?
+    let (src_hi, src_lo) = parse_v1_ip6(src_ip_bytes)?
+    let (dst_hi, dst_lo) = parse_v1_ip6(dst_ip_bytes)?
     let src_port = parse_v1_port(src_port_bytes)?
     let dst_port = parse_v1_port(dst_port_bytes)?
     let endpoint = V1Tcp6(Ip6Pair(
-        src: Ip6Addr(
-            s0: s0,
-            s1: s1,
-            s2: s2,
-            s3: s3,
-            s4: s4,
-            s5: s5,
-            s6: s6,
-            s7: s7,
-            port: src_port,
-        ),
-        dst: Ip6Addr(
-            s0: d0,
-            s1: d1,
-            s2: d2,
-            s3: d3,
-            s4: d4,
-            s5: d5,
-            s6: d6,
-            s7: d7,
-            port: dst_port,
-        ),
+        src: Ip6Addr(hi: src_hi, lo: src_lo, port: src_port),
+        dst: Ip6Addr(hi: dst_hi, lo: dst_lo, port: dst_port),
     ))
     Ok((endpoint, consumed))
 }
 
-fn parse_v1_ip4(token: Bytes) -> Result[(u8, u8, u8, u8), Error] noalloc {
+fn parse_v1_ip4(token: Bytes) -> Result[u32, Error] noalloc {
     if list.len(token) == 0 {
         return Error(InvalidAddress)
     }
@@ -185,12 +165,12 @@ fn parse_v1_ip4(token: Bytes) -> Result[(u8, u8, u8, u8), Error] noalloc {
         return Error(InvalidAddress)
     }
     match ip {
-        V4(a, b, c, d) => Ok((a, b, c, d)),
+        V4(a, b, c, d) => Ok(pack_ip4(a, b, c, d)),
         V6(..) => Error(InvalidAddress),
     }
 }
 
-fn parse_v1_ip6(token: Bytes) -> Result[(u16, u16, u16, u16, u16, u16, u16, u16), Error] noalloc {
+fn parse_v1_ip6(token: Bytes) -> Result[(u64, u64), Error] noalloc {
     if list.len(token) == 0 {
         return Error(InvalidAddress)
     }
@@ -201,7 +181,9 @@ fn parse_v1_ip6(token: Bytes) -> Result[(u16, u16, u16, u16, u16, u16, u16, u16)
         return Error(InvalidAddress)
     }
     match ip {
-        V6(s0, s1, s2, s3, s4, s5, s6, s7) => Ok((s0, s1, s2, s3, s4, s5, s6, s7)),
+        V6(s0, s1, s2, s3, s4, s5, s6, s7) => {
+            Ok((pack_ip6_word(s0, s1, s2, s3), pack_ip6_word(s4, s5, s6, s7)))
+        },
         V4(..) => Error(InvalidAddress),
     }
 }

@@ -13,295 +13,78 @@ const V2_PROXY_UDP6_MIN_HI: u64 = 0x240022210a544955u64
 /// Decodes a PROXY protocol v2 binary header at the start of input using
 /// default_limits().
 pub fn parse_v2(input: Bytes) -> Result[(V2Header, u64), Error] {
-    let n = list.len(input)
-    if n >= 28 && (list.word_le(input, 0) : u64) == V2_SIG_LO {
-        let hi: u64 = list.word_le(input, 8)
-        if hi == V2_PROXY_TCP4_MIN_HI {
-            let ports: u32 = list.word_be(input, 24)
-            return Ok((
-                V2Header(
-                    command: Proxy,
-                    endpoint: V2Tcp4(Ip4Pair(
-                        src: Ip4Addr(
-                            a: input[16],
-                            b: input[17],
-                            c: input[18],
-                            d: input[19],
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip4Addr(
-                            a: input[20],
-                            b: input[21],
-                            c: input[22],
-                            d: input[23],
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
-                    crc32c: false,
-                ),
-                28,
-            ))
-        }
-        if hi == V2_PROXY_TCP6_MIN_HI && n >= 52 {
-            let ports: u32 = list.word_be(input, 48)
-            let a0: u64 = list.word_be(input, 16)
-            let a1: u64 = list.word_be(input, 24)
-            let b0: u64 = list.word_be(input, 32)
-            let b1: u64 = list.word_be(input, 40)
-            return Ok((
-                V2Header(
-                    command: Proxy,
-                    endpoint: V2Tcp6(Ip6Pair(
-                        src: Ip6Addr(
-                            s0: int.truncate(a0 >> 48),
-                            s1: int.truncate(a0 >> 32),
-                            s2: int.truncate(a0 >> 16),
-                            s3: int.truncate(a0),
-                            s4: int.truncate(a1 >> 48),
-                            s5: int.truncate(a1 >> 32),
-                            s6: int.truncate(a1 >> 16),
-                            s7: int.truncate(a1),
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip6Addr(
-                            s0: int.truncate(b0 >> 48),
-                            s1: int.truncate(b0 >> 32),
-                            s2: int.truncate(b0 >> 16),
-                            s3: int.truncate(b0),
-                            s4: int.truncate(b1 >> 48),
-                            s5: int.truncate(b1 >> 32),
-                            s6: int.truncate(b1 >> 16),
-                            s7: int.truncate(b1),
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
-                    crc32c: false,
-                ),
-                52,
-            ))
-        }
-        if hi == V2_PROXY_UDP4_MIN_HI {
-            let ports: u32 = list.word_be(input, 24)
-            return Ok((
-                V2Header(
-                    command: Proxy,
-                    endpoint: V2Udp4(Ip4Pair(
-                        src: Ip4Addr(
-                            a: input[16],
-                            b: input[17],
-                            c: input[18],
-                            d: input[19],
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip4Addr(
-                            a: input[20],
-                            b: input[21],
-                            c: input[22],
-                            d: input[23],
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
-                    crc32c: false,
-                ),
-                28,
-            ))
-        }
-        if hi == V2_PROXY_UDP6_MIN_HI && n >= 52 {
-            let ports: u32 = list.word_be(input, 48)
-            let a0: u64 = list.word_be(input, 16)
-            let a1: u64 = list.word_be(input, 24)
-            let b0: u64 = list.word_be(input, 32)
-            let b1: u64 = list.word_be(input, 40)
-            return Ok((
-                V2Header(
-                    command: Proxy,
-                    endpoint: V2Udp6(Ip6Pair(
-                        src: Ip6Addr(
-                            s0: int.truncate(a0 >> 48),
-                            s1: int.truncate(a0 >> 32),
-                            s2: int.truncate(a0 >> 16),
-                            s3: int.truncate(a0),
-                            s4: int.truncate(a1 >> 48),
-                            s5: int.truncate(a1 >> 32),
-                            s6: int.truncate(a1 >> 16),
-                            s7: int.truncate(a1),
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip6Addr(
-                            s0: int.truncate(b0 >> 48),
-                            s1: int.truncate(b0 >> 32),
-                            s2: int.truncate(b0 >> 16),
-                            s3: int.truncate(b0),
-                            s4: int.truncate(b1 >> 48),
-                            s5: int.truncate(b1 >> 32),
-                            s6: int.truncate(b1 >> 16),
-                            s7: int.truncate(b1),
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
-                    crc32c: false,
-                ),
-                52,
-            ))
-        }
-    }
-    parse_v2_slow(input, default_limits())
+    parse_v2_with_limits(input, default_limits())
 }
 
 /// Decodes a PROXY protocol v2 binary header at the start of input under
-/// explicit bounds, verifying CRC32C when present and parsing nested SSL TLVs.
+/// explicit bounds, verifying CRC32C when present and validating nested SSL TLVs.
 /// A LOCAL block that does not parse is skipped and yields v2_local().
 pub fn parse_v2_with_limits(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error] {
     let n = list.len(input)
-    if n >= 28 && (list.word_le(input, 0) : u64) == V2_SIG_LO {
+    if n >= 16 && (list.word_le(input, 0) : u64) == V2_SIG_LO {
         let hi: u64 = list.word_le(input, 8)
-        if hi == V2_PROXY_TCP4_MIN_HI && limits.max_header_len >= 28 {
-            let ports: u32 = list.word_be(input, 24)
+        if hi == V2_PROXY_TCP4_MIN_HI && n >= 28 && limits.max_header_len >= 28 {
             return Ok((
                 V2Header(
                     command: Proxy,
-                    endpoint: V2Tcp4(Ip4Pair(
-                        src: Ip4Addr(
-                            a: input[16],
-                            b: input[17],
-                            c: input[18],
-                            d: input[19],
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip4Addr(
-                            a: input[20],
-                            b: input[21],
-                            c: input[22],
-                            d: input[23],
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
+                    endpoint: V2Tcp4(parse_v2_ip4_pair(input)),
+                    tlvs: v2_tlvs_empty(),
                     crc32c: false,
                 ),
                 28,
             ))
         }
         if hi == V2_PROXY_TCP6_MIN_HI && n >= 52 && limits.max_header_len >= 52 {
-            let ports: u32 = list.word_be(input, 48)
-            let a0: u64 = list.word_be(input, 16)
-            let a1: u64 = list.word_be(input, 24)
-            let b0: u64 = list.word_be(input, 32)
-            let b1: u64 = list.word_be(input, 40)
             return Ok((
                 V2Header(
                     command: Proxy,
-                    endpoint: V2Tcp6(Ip6Pair(
-                        src: Ip6Addr(
-                            s0: int.truncate(a0 >> 48),
-                            s1: int.truncate(a0 >> 32),
-                            s2: int.truncate(a0 >> 16),
-                            s3: int.truncate(a0),
-                            s4: int.truncate(a1 >> 48),
-                            s5: int.truncate(a1 >> 32),
-                            s6: int.truncate(a1 >> 16),
-                            s7: int.truncate(a1),
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip6Addr(
-                            s0: int.truncate(b0 >> 48),
-                            s1: int.truncate(b0 >> 32),
-                            s2: int.truncate(b0 >> 16),
-                            s3: int.truncate(b0),
-                            s4: int.truncate(b1 >> 48),
-                            s5: int.truncate(b1 >> 32),
-                            s6: int.truncate(b1 >> 16),
-                            s7: int.truncate(b1),
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
+                    endpoint: V2Tcp6(parse_v2_ip6_pair(input)),
+                    tlvs: v2_tlvs_empty(),
                     crc32c: false,
                 ),
                 52,
             ))
         }
-        if hi == V2_PROXY_UDP4_MIN_HI && limits.max_header_len >= 28 {
-            let ports: u32 = list.word_be(input, 24)
+        if hi == V2_PROXY_UDP4_MIN_HI && n >= 28 && limits.max_header_len >= 28 {
             return Ok((
                 V2Header(
                     command: Proxy,
-                    endpoint: V2Udp4(Ip4Pair(
-                        src: Ip4Addr(
-                            a: input[16],
-                            b: input[17],
-                            c: input[18],
-                            d: input[19],
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip4Addr(
-                            a: input[20],
-                            b: input[21],
-                            c: input[22],
-                            d: input[23],
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
+                    endpoint: V2Udp4(parse_v2_ip4_pair(input)),
+                    tlvs: v2_tlvs_empty(),
                     crc32c: false,
                 ),
                 28,
             ))
         }
         if hi == V2_PROXY_UDP6_MIN_HI && n >= 52 && limits.max_header_len >= 52 {
-            let ports: u32 = list.word_be(input, 48)
-            let a0: u64 = list.word_be(input, 16)
-            let a1: u64 = list.word_be(input, 24)
-            let b0: u64 = list.word_be(input, 32)
-            let b1: u64 = list.word_be(input, 40)
             return Ok((
                 V2Header(
                     command: Proxy,
-                    endpoint: V2Udp6(Ip6Pair(
-                        src: Ip6Addr(
-                            s0: int.truncate(a0 >> 48),
-                            s1: int.truncate(a0 >> 32),
-                            s2: int.truncate(a0 >> 16),
-                            s3: int.truncate(a0),
-                            s4: int.truncate(a1 >> 48),
-                            s5: int.truncate(a1 >> 32),
-                            s6: int.truncate(a1 >> 16),
-                            s7: int.truncate(a1),
-                            port: int.truncate(ports >> 16),
-                        ),
-                        dst: Ip6Addr(
-                            s0: int.truncate(b0 >> 48),
-                            s1: int.truncate(b0 >> 32),
-                            s2: int.truncate(b0 >> 16),
-                            s3: int.truncate(b0),
-                            s4: int.truncate(b1 >> 48),
-                            s5: int.truncate(b1 >> 32),
-                            s6: int.truncate(b1 >> 16),
-                            s7: int.truncate(b1),
-                            port: int.truncate(ports),
-                        ),
-                    )),
-                    tlvs: [],
+                    endpoint: V2Udp6(parse_v2_ip6_pair(input)),
+                    tlvs: v2_tlvs_empty(),
                     crc32c: false,
                 ),
                 52,
             ))
         }
+        if (int.truncate(hi) : u32) == V2_SIG_HI {
+            return parse_v2_body(input, n, hi, limits)
+        }
+        return Error(InvalidSignature)
     }
-    parse_v2_slow(input, limits)
+    parse_v2_short_or_bad_sig(input, n, limits)
 }
 
-fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error] {
-    let n = list.len(input)
+fn parse_v2_short_or_bad_sig(
+    input: Bytes,
+    n: u64,
+    limits: Limits,
+) -> Result[(V2Header, u64), Error] noalloc {
     if n == 0 {
         return Error(Incomplete(V2_FIXED_LEN))
     }
     if n < 12 {
-        let sig = b"\r\n\r\n\x00\r\nQUIT\n"
+        let sig = string.as_bytes("\r\n\r\n\x00\r\nQUIT\n")
         if input != list.slice(sig, 0, n) {
             return Error(InvalidSignature)
         }
@@ -309,6 +92,13 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
         || (list.word_le(input, 8) : u32) != V2_SIG_HI {
         return Error(InvalidSignature)
     }
+    if limits.max_header_len < V2_FIXED_LEN {
+        return Error(LimitExceeded)
+    }
+    Error(Incomplete(V2_FIXED_LEN - n))
+}
+
+fn parse_v2_body(input: Bytes, n: u64, hi: u64, limits: Limits) -> Result[(V2Header, u64), Error] {
     let max_len = if limits.max_header_len < MAX_V2_HEADER_LEN {
         limits.max_header_len
     } else {
@@ -317,10 +107,7 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
     if max_len < V2_FIXED_LEN {
         return Error(LimitExceeded)
     }
-    if n < V2_FIXED_LEN {
-        return Error(Incomplete(V2_FIXED_LEN - n))
-    }
-    let ver_cmd = input[12]
+    let ver_cmd: u8 = int.truncate(hi >> 32)
     if (ver_cmd & 0xf0) != 0x20 {
         return Error(InvalidVersion)
     }
@@ -329,7 +116,7 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
         0x01 => Proxy,
         _ => return Error(InvalidCommand),
     }
-    let fam_proto = input[13]
+    let fam_proto: u8 = int.truncate(hi >> 40)
     if (fam_proto & 0xf0) > 0x30 {
         return Error(InvalidFamily)
     }
@@ -361,15 +148,14 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
         let header = V2Header(
             command: command,
             endpoint: parse_v2_endpoint(input, fam_proto),
-            tlvs: [],
+            tlvs: v2_tlvs_empty(),
             crc32c: false,
         )
         return Ok((take header, total_len))
     }
     let header_bytes = list.slice(input, 0, total_len)
-    let mut tlvs: List[Tlv] = list.new()
-    list.reserve(mut tlvs, 8)
-    let has_crc = match parse_tlvs(mut tlvs, header_bytes, V2_FIXED_LEN + addr_len, limits) {
+    let tlv_start = V2_FIXED_LEN + addr_len
+    let crc_opt = match validate_tlvs(header_bytes, tlv_start, limits) {
         Ok(crc) => crc,
         Error(e) => return if command == Local && (e == Truncated || e == InvalidTlv) {
             Ok((v2_local(), total_len))
@@ -377,10 +163,36 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
             Error(e)
         },
     }
+    let (has_crc, tlv_wire): (bool, Bytes) = match crc_opt {
+        None => (false, clone(list.slice(header_bytes, tlv_start, total_len))),
+        Some(crc_at) => {
+            if crc_at == tlv_start {
+                if tlv_start + 7 == total_len {
+                    (true, [])
+                } else {
+                    (true, clone(list.slice(header_bytes, tlv_start + 7, total_len)))
+                }
+            } else if crc_at + 7 == total_len {
+                (true, clone(list.slice(header_bytes, tlv_start, crc_at)))
+            } else {
+                let before = crc_at - tlv_start
+                let after = total_len - (crc_at + 7)
+                let mut w: Bytes = list.filled(before + after, 0u8)
+                list.copy_from_slice(mut w, 0, list.slice(header_bytes, tlv_start, crc_at))
+                list.copy_from_slice(mut w, before, list.slice(header_bytes, crc_at + 7, total_len))
+                (true, take w)
+            }
+        },
+    }
+    let endpoint = if fam_proto == 0x11 {
+        V2Tcp4(parse_v2_ip4_pair(header_bytes))
+    } else {
+        parse_v2_endpoint(header_bytes, fam_proto)
+    }
     let header = V2Header(
         command: command,
-        endpoint: parse_v2_endpoint(header_bytes, fam_proto),
-        tlvs: take tlvs,
+        endpoint: take endpoint,
+        tlvs: V2Tlvs(wire: take tlv_wire),
         crc32c: has_crc,
     )
     Ok((take header, total_len))
@@ -389,50 +201,22 @@ fn parse_v2_slow(input: Bytes, limits: Limits) -> Result[(V2Header, u64), Error]
 fn parse_v2_ip4_pair(input: Bytes) -> Ip4Pair noalloc {
     let ports: u32 = list.word_be(input, 24)
     Ip4Pair(
-        src: Ip4Addr(
-            a: input[16],
-            b: input[17],
-            c: input[18],
-            d: input[19],
-            port: int.truncate(ports >> 16),
-        ),
-        dst: Ip4Addr(
-            a: input[20],
-            b: input[21],
-            c: input[22],
-            d: input[23],
-            port: int.truncate(ports),
-        ),
+        src: Ip4Addr(ip: list.word_be(input, 16), port: int.truncate(ports >> 16)),
+        dst: Ip4Addr(ip: list.word_be(input, 20), port: int.truncate(ports)),
     )
 }
 
 fn parse_v2_ip6_pair(input: Bytes) -> Ip6Pair noalloc {
     let ports: u32 = list.word_be(input, 48)
-    let a0: u64 = list.word_be(input, 16)
-    let a1: u64 = list.word_be(input, 24)
-    let b0: u64 = list.word_be(input, 32)
-    let b1: u64 = list.word_be(input, 40)
     Ip6Pair(
         src: Ip6Addr(
-            s0: int.truncate(a0 >> 48),
-            s1: int.truncate(a0 >> 32),
-            s2: int.truncate(a0 >> 16),
-            s3: int.truncate(a0),
-            s4: int.truncate(a1 >> 48),
-            s5: int.truncate(a1 >> 32),
-            s6: int.truncate(a1 >> 16),
-            s7: int.truncate(a1),
+            hi: list.word_be(input, 16),
+            lo: list.word_be(input, 24),
             port: int.truncate(ports >> 16),
         ),
         dst: Ip6Addr(
-            s0: int.truncate(b0 >> 48),
-            s1: int.truncate(b0 >> 32),
-            s2: int.truncate(b0 >> 16),
-            s3: int.truncate(b0),
-            s4: int.truncate(b1 >> 48),
-            s5: int.truncate(b1 >> 32),
-            s6: int.truncate(b1 >> 16),
-            s7: int.truncate(b1),
+            hi: list.word_be(input, 32),
+            lo: list.word_be(input, 40),
             port: int.truncate(ports),
         ),
     )
@@ -510,121 +294,139 @@ pub fn compute_v2_crc32c(header_bytes: Bytes, crc_value_offset: u64) -> Result[u
     Ok(crc32c.update(crc1, list.slice(header_bytes, crc_value_offset + 4, n)))
 }
 
+fn endpoint_wire_meta(endpoint: V2Endpoint) -> Result[(u8, u64), Error] noalloc {
+    match endpoint {
+        V2Unspec => Ok((0x00, 0)),
+        V2Tcp4(_) => Ok((0x11, 12)),
+        V2Udp4(_) => Ok((0x12, 12)),
+        V2Tcp6(_) => Ok((0x21, 36)),
+        V2Udp6(_) => Ok((0x22, 36)),
+        V2UnixStream(pair) => {
+            validate_unix_path(pair.src)?
+            validate_unix_path(pair.dst)?
+            Ok((0x31, 216))
+        },
+        V2UnixDgram(pair) => {
+            validate_unix_path(pair.src)?
+            validate_unix_path(pair.dst)?
+            Ok((0x32, 216))
+        },
+    }
+}
+
+fn alloc_v2_frame(
+    command: Command,
+    endpoint: V2Endpoint,
+    fam_proto: u8,
+    addr_len: u64,
+    tlv_wire_len: u64,
+    crc32c: bool,
+) -> Result[(Bytes, u64), Error] {
+    let crc_len = if crc32c {
+        7u64
+    } else {
+        0u64
+    }
+    let body_len = addr_len + crc_len + tlv_wire_len
+    if body_len > 65535 {
+        return Error(LimitExceeded)
+    }
+    let ver_cmd: u8 = match command {
+        Local => 0x20,
+        Proxy => 0x21,
+    }
+    let mut out: Bytes = list.filled(V2_FIXED_LEN + body_len, 0u8)
+    list.set_word_le(mut out, 0, V2_SIG_LO)
+    list.set_word_le(mut out, 8, V2_SIG_HI)
+    out[12] = ver_cmd
+    out[13] = fam_proto
+    list.set_word_be(mut out, 14, (int.truncate(body_len) : u16))
+    write_v2_endpoint(mut out, endpoint)
+    let mut tlv_at = V2_FIXED_LEN + addr_len
+    if crc32c {
+        out[tlv_at] = TLV_CRC32C
+        list.set_word_be(mut out, tlv_at + 1, 4u16)
+        tlv_at += 7
+    }
+    Ok((take out, tlv_at))
+}
+
+fn finish_v2_crc(mut out: Bytes, addr_len: u64, use_crc: bool) noalloc {
+    if use_crc {
+        let abs = V2_FIXED_LEN + addr_len + 3
+        let checksum = crc32c.update(0, out)
+        list.set_word_be(mut out, abs, checksum)
+    }
+}
+
 /// Deterministically encodes a PROXY protocol v2 binary header.
 /// When header.crc32c is true, a PP2_TYPE_CRC32C TLV is emitted and its 4-byte
 /// Castagnoli checksum is computed over the serialized header (with the checksum
 /// field zeroed) and patched in network byte order.
 pub fn encode_v2(header: V2Header) -> Result[Bytes, Error] {
-    let ver_cmd: u8 = match header.command {
-        Local => 0x20,
-        Proxy => 0x21,
+    let (fam_proto, addr_len) = endpoint_wire_meta(header.endpoint)?
+    let tlv_len = list.len(header.tlvs.wire)
+    let (
+        mut out,
+        tlv_at,
+    ) = alloc_v2_frame(
+        header.command,
+        header.endpoint,
+        fam_proto,
+        addr_len,
+        tlv_len,
+        header.crc32c,
+    )?
+    if tlv_len > 0 {
+        list.copy_from_slice(mut out, tlv_at, header.tlvs.wire)
     }
-    let (fam_proto, addr_len): (u8, u64) = match header.endpoint {
-        V2Unspec => (0x00, 0),
-        V2Tcp4(_) => (0x11, 12),
-        V2Udp4(_) => (0x12, 12),
-        V2Tcp6(_) => (0x21, 36),
-        V2Udp6(_) => (0x22, 36),
-        V2UnixStream(_) => (0x31, 216),
-        V2UnixDgram(_) => (0x32, 216),
-    }
-    let has_tlvs = !list.is_empty(header.tlvs)
-    let tlv_capacity = if header.crc32c || has_tlvs {
-        64u64
-    } else {
-        0u64
-    }
-    let mut out: Bytes = list.with_capacity(V2_FIXED_LEN + addr_len + tlv_capacity)
-    list.put_word_le(mut out, V2_SIG_LO)
-    list.put_word_le(mut out, V2_SIG_HI)
-    list.push(mut out, ver_cmd)
-    list.push(mut out, fam_proto)
-    list.put_word_be(mut out, 0u16)
-    encode_v2_endpoint(mut out, header.endpoint)?
-    if header.crc32c {
-        list.push(mut out, TLV_CRC32C)
-        list.put_word_be(mut out, 4u16)
-        list.put_word_be(mut out, 0u32)
-    }
-    if has_tlvs {
-        encode_tlvs(mut out, header.tlvs)?
-    }
-    let body_len = list.len(out) - V2_FIXED_LEN
-    if body_len > 65535 {
-        return Error(LimitExceeded)
-    }
-    list.set_word_be(mut out, 14, (int.truncate(body_len) : u16))
-    if header.crc32c {
-        let abs = V2_FIXED_LEN + addr_len + 3
-        let checksum = crc32c.update(0, out)
-        list.set_word_be(mut out, abs, checksum)
-    }
+    finish_v2_crc(mut out, addr_len, header.crc32c)
     Ok(take out)
 }
 
-fn encode_v2_endpoint(mut out: Bytes, endpoint: V2Endpoint) -> Result[(), Error] {
+/// Deterministically encodes a PROXY protocol v2 binary header directly from
+/// structured parts in a single allocation without constructing an intermediate
+/// V2Tlvs buffer.
+pub fn encode_v2_parts(
+    command: Command,
+    endpoint: V2Endpoint,
+    tlvs: List[Tlv],
+    crc32c: bool,
+) -> Result[Bytes, Error] {
+    let (fam_proto, addr_len) = endpoint_wire_meta(endpoint)?
+    let tlv_len = measure_and_validate_tlvs(tlvs)?
+    let (mut out, tlv_at) = alloc_v2_frame(command, endpoint, fam_proto, addr_len, tlv_len, crc32c)?
+    if tlv_len > 0 {
+        let _ = write_tlvs_into(mut out, tlv_at, tlvs)
+    }
+    finish_v2_crc(mut out, addr_len, crc32c)
+    Ok(take out)
+}
+
+fn write_v2_endpoint(mut out: Bytes, endpoint: V2Endpoint) noalloc {
     match endpoint {
-        V2Unspec => Ok(()),
+        V2Unspec => {},
         V2Tcp4(pair) | V2Udp4(pair) => {
-            push_ip4_pair(mut out, pair)
-            Ok(())
+            list.set_word_be(mut out, 16, pair.src.ip)
+            list.set_word_be(mut out, 20, pair.dst.ip)
+            list.set_word_be(mut out, 24, pair.src.port)
+            list.set_word_be(mut out, 26, pair.dst.port)
         },
         V2Tcp6(pair) | V2Udp6(pair) => {
-            push_ip6_pair(mut out, pair)
-            Ok(())
+            list.set_word_be(mut out, 16, pair.src.hi)
+            list.set_word_be(mut out, 24, pair.src.lo)
+            list.set_word_be(mut out, 32, pair.dst.hi)
+            list.set_word_be(mut out, 40, pair.dst.lo)
+            list.set_word_be(mut out, 48, pair.src.port)
+            list.set_word_be(mut out, 50, pair.dst.port)
         },
-        V2UnixStream(pair) | V2UnixDgram(pair) => push_unix_pair(mut out, pair),
-    }
-}
-
-fn push_ip4_pair(mut out: Bytes, pair: Ip4Pair) {
-    list.push(mut out, pair.src.a)
-    list.push(mut out, pair.src.b)
-    list.push(mut out, pair.src.c)
-    list.push(mut out, pair.src.d)
-    list.push(mut out, pair.dst.a)
-    list.push(mut out, pair.dst.b)
-    list.push(mut out, pair.dst.c)
-    list.push(mut out, pair.dst.d)
-    list.put_word_be(mut out, pair.src.port)
-    list.put_word_be(mut out, pair.dst.port)
-}
-
-fn push_ip6_pair(mut out: Bytes, pair: Ip6Pair) {
-    list.put_word_be(mut out, pair.src.s0)
-    list.put_word_be(mut out, pair.src.s1)
-    list.put_word_be(mut out, pair.src.s2)
-    list.put_word_be(mut out, pair.src.s3)
-    list.put_word_be(mut out, pair.src.s4)
-    list.put_word_be(mut out, pair.src.s5)
-    list.put_word_be(mut out, pair.src.s6)
-    list.put_word_be(mut out, pair.src.s7)
-    list.put_word_be(mut out, pair.dst.s0)
-    list.put_word_be(mut out, pair.dst.s1)
-    list.put_word_be(mut out, pair.dst.s2)
-    list.put_word_be(mut out, pair.dst.s3)
-    list.put_word_be(mut out, pair.dst.s4)
-    list.put_word_be(mut out, pair.dst.s5)
-    list.put_word_be(mut out, pair.dst.s6)
-    list.put_word_be(mut out, pair.dst.s7)
-    list.put_word_be(mut out, pair.src.port)
-    list.put_word_be(mut out, pair.dst.port)
-}
-
-fn push_unix_pair(mut out: Bytes, pair: UnixPair) -> Result[(), Error] {
-    validate_unix_path(pair.src)?
-    validate_unix_path(pair.dst)?
-    push_unix_padded(mut out, pair.src)
-    push_unix_padded(mut out, pair.dst)
-    Ok(())
-}
-
-fn push_unix_padded(mut out: Bytes, path: Bytes) {
-    let n = list.len(path)
-    list.append(mut out, path)
-    let mut i = n
-    while i < UNIX_ADDR_LEN {
-        list.push(mut out, 0)
-        i += 1
+        V2UnixStream(pair) | V2UnixDgram(pair) => {
+            if !list.is_empty(pair.src) {
+                list.copy_from_slice(mut out, 16, pair.src)
+            }
+            if !list.is_empty(pair.dst) {
+                list.copy_from_slice(mut out, 16 + UNIX_ADDR_LEN, pair.dst)
+            }
+        },
     }
 }

@@ -76,12 +76,9 @@ pub const SSL_CLIENT_CERT_SESS: u8 = 0x04
 /// PROXY protocol v2 command.
 pub type Command: key + send = Local | Proxy
 
-/// Typed IPv4 socket endpoint (cannot hold an IPv6 address).
+/// Typed IPv4 socket endpoint (big-endian 32-bit address and port).
 pub type Ip4Addr: key + send {
-    a: u8,
-    b: u8,
-    c: u8,
-    d: u8,
+    ip: u32,
     port: u16
 }
 
@@ -91,16 +88,10 @@ pub type Ip4Pair: key + send {
     dst: Ip4Addr
 }
 
-/// Typed IPv6 socket endpoint (cannot hold an IPv4 address).
+/// Typed IPv6 socket endpoint (big-endian 128-bit address as hi/lo words and port).
 pub type Ip6Addr: key + send {
-    s0: u16,
-    s1: u16,
-    s2: u16,
-    s3: u16,
-    s4: u16,
-    s5: u16,
-    s6: u16,
-    s7: u16,
+    hi: u64,
+    lo: u64,
     port: u16
 }
 
@@ -149,14 +140,22 @@ pub type SslSubTlv: key + send =
     | SslClientCert(Bytes)
     | SslUnknown(u8, Bytes)
 
-/// Decoded PP2_TYPE_SSL (0x20) payload.
+/// Owned PP2_TYPE_SSL (0x20) payload, used when building headers from parts or
+/// materializing decoded sub-TLVs.
 pub type SslInfo: key + send {
     flags: SslFlags,
     verify: u32,
     sub_tlvs: List[SslSubTlv]
 }
 
-/// Decoded PROXY protocol v2 Type-Length-Value entry.
+/// Zero-copy view of a validated PP2_TYPE_SSL (0x20) TLV inside a V2Tlvs block.
+pub opaque scoped type SslView {
+    flags: SslFlags,
+    verify: u32,
+    sub_wire: View[Bytes]
+}
+
+/// Top-level PROXY protocol v2 Type-Length-Value entry.
 /// PP2_TYPE_CRC32C is lifted onto V2Header.crc32c so duplicate or contradictory
 /// checksum TLVs are unrepresentable.
 pub type Tlv: key + send =
@@ -168,13 +167,19 @@ pub type Tlv: key + send =
     | NetNs(String)
     | UnknownTlv(u8, Bytes)
 
+/// Validated PROXY protocol v2 TLV block (non-CRC32C TLVs in wire order).
+/// Keeps the TLV wire bytes once; lookup helpers return zero-copy views.
+pub opaque type V2Tlvs: key + send {
+    wire: Bytes
+}
+
 /// PROXY protocol v2 header.
 /// Setting crc32c to true emits a computed PP2_TYPE_CRC32C TLV on encode; on
 /// decode it reports whether a verified PP2_TYPE_CRC32C TLV was present.
 pub type V2Header: key + send {
     command: Command,
     endpoint: V2Endpoint,
-    tlvs: List[Tlv],
+    tlvs: V2Tlvs,
     crc32c: bool
 }
 
@@ -220,9 +225,23 @@ pub fn v2_signature() -> Bytes {
     b"\r\n\r\n\x00\r\nQUIT\n"
 }
 
+fn pack_ip4(a: u8, b: u8, c: u8, d: u8) -> u32 noalloc {
+    ((int.widen(a) : u32) << 24)
+        | ((int.widen(b) : u32) << 16)
+        | ((int.widen(c) : u32) << 8)
+        | (int.widen(d) : u32)
+}
+
+fn pack_ip6_word(s0: u16, s1: u16, s2: u16, s3: u16) -> u64 noalloc {
+    ((int.widen(s0) : u64) << 48)
+        | ((int.widen(s1) : u64) << 32)
+        | ((int.widen(s2) : u64) << 16)
+        | (int.widen(s3) : u64)
+}
+
 /// Constructs an Ip4Addr from 4 octets and a port.
 pub fn ip4_addr(a: u8, b: u8, c: u8, d: u8, port: u16) -> Ip4Addr noalloc {
-    Ip4Addr(a: a, b: b, c: c, d: d, port: port)
+    Ip4Addr(ip: pack_ip4(a, b, c, d), port: port)
 }
 
 /// Constructs an Ip6Addr from 8 16-bit segments and a port.
@@ -237,26 +256,46 @@ pub fn ip6_addr(
     s7: u16,
     port: u16,
 ) -> Ip6Addr noalloc {
-    Ip6Addr(s0: s0, s1: s1, s2: s2, s3: s3, s4: s4, s5: s5, s6: s6, s7: s7, port: port)
+    Ip6Addr(hi: pack_ip6_word(s0, s1, s2, s3), lo: pack_ip6_word(s4, s5, s6, s7), port: port)
 }
 
 /// Converts a typed Ip4Addr to a std.net Addr.
 pub fn ip4_to_addr(addr: Ip4Addr) -> Addr noalloc {
-    Addr(ip: V4(addr.a, addr.b, addr.c, addr.d), port: addr.port)
+    let ip = addr.ip
+    Addr(
+        ip: V4(
+            int.truncate(ip >> 24),
+            int.truncate(ip >> 16),
+            int.truncate(ip >> 8),
+            int.truncate(ip),
+        ),
+        port: addr.port,
+    )
 }
 
 /// Converts a std.net Addr to a typed Ip4Addr if it is IPv4.
 pub fn addr_to_ip4(addr: Addr) -> Option[Ip4Addr] noalloc {
     match addr.ip {
-        V4(a, b, c, d) => Some(Ip4Addr(a: a, b: b, c: c, d: d, port: addr.port)),
+        V4(a, b, c, d) => Some(ip4_addr(a, b, c, d, addr.port)),
         V6(..) => None,
     }
 }
 
 /// Converts a typed Ip6Addr to a std.net Addr.
 pub fn ip6_to_addr(addr: Ip6Addr) -> Addr noalloc {
+    let hi = addr.hi
+    let lo = addr.lo
     Addr(
-        ip: V6(addr.s0, addr.s1, addr.s2, addr.s3, addr.s4, addr.s5, addr.s6, addr.s7),
+        ip: V6(
+            int.truncate(hi >> 48),
+            int.truncate(hi >> 32),
+            int.truncate(hi >> 16),
+            int.truncate(hi),
+            int.truncate(lo >> 48),
+            int.truncate(lo >> 32),
+            int.truncate(lo >> 16),
+            int.truncate(lo),
+        ),
         port: addr.port,
     )
 }
@@ -265,29 +304,45 @@ pub fn ip6_to_addr(addr: Ip6Addr) -> Addr noalloc {
 pub fn addr_to_ip6(addr: Addr) -> Option[Ip6Addr] noalloc {
     match addr.ip {
         V6(s0, s1, s2, s3, s4, s5, s6, s7) => {
-            Some(Ip6Addr(
-                s0: s0,
-                s1: s1,
-                s2: s2,
-                s3: s3,
-                s4: s4,
-                s5: s5,
-                s6: s6,
-                s7: s7,
-                port: addr.port,
-            ))
+            Some(ip6_addr(s0, s1, s2, s3, s4, s5, s6, s7, addr.port))
         },
         V4(..) => None,
     }
 }
 
+/// Returns an empty validated TLV block without allocating.
+pub fn v2_tlvs_empty() -> V2Tlvs noalloc {
+    V2Tlvs(wire: [])
+}
+
+/// Reports whether the TLV block contains no non-CRC32C TLVs.
+pub fn v2_tlvs_is_empty(tlvs: V2Tlvs) -> bool noalloc {
+    list.is_empty(tlvs.wire)
+}
+
+/// Returns the raw validated wire bytes of the non-CRC32C TLVs.
+pub fn v2_tlvs_bytes(tlvs: V2Tlvs) -> View[Bytes] in tlvs noalloc {
+    tlvs.wire
+}
+
+/// Constructs a validated V2Header from structured parts.
+pub fn v2_header(
+    command: Command,
+    endpoint: V2Endpoint,
+    tlvs: List[Tlv],
+    crc32c: bool,
+) -> Result[V2Header, Error] {
+    let packed = v2_tlvs(tlvs)?
+    Ok(V2Header(command: command, endpoint: clone(endpoint), tlvs: take packed, crc32c: crc32c))
+}
+
 /// Constructs a v2 LOCAL UNSPEC header (e.g. for health checks).
-pub fn v2_local() -> V2Header {
-    V2Header(command: Local, endpoint: V2Unspec, tlvs: list.new(), crc32c: false)
+pub fn v2_local() -> V2Header noalloc {
+    V2Header(command: Local, endpoint: V2Unspec, tlvs: v2_tlvs_empty(), crc32c: false)
 }
 
 /// Constructs a unified v2 LOCAL UNSPEC header (e.g. for health checks).
-pub fn header_local() -> Header {
+pub fn header_local() -> Header noalloc {
     V2(v2_local())
 }
 
@@ -331,34 +386,38 @@ pub fn encode_header(header: Header) -> Result[Bytes, Error] {
 
 fn is_ascii_bytes(b: Bytes) -> bool noalloc {
     let n = list.len(b)
-    if n < 8 {
-        for x in b {
-            if x > 0x7f {
-                return false
-            }
+    if n >= 32 {
+        let last = n - 32
+        let mut acc: Simd[u8, 32] = list.lanes(b, last)
+        let mut i = 0u64
+        while i < last {
+            let v: Simd[u8, 32] = list.lanes(b, i)
+            acc = acc | v
+            i += 32
         }
+        return simd.bitmask(acc) == 0
+    }
+    if n >= 16 {
+        let v0: Simd[u8, 16] = list.lanes(b, 0)
+        let v1: Simd[u8, 16] = list.lanes(b, n - 16)
+        return simd.bitmask(v0 | v1) == 0
+    }
+    if n >= 8 {
+        let w0: u64 = list.word_le(b, 0)
+        let w1: u64 = list.word_le(b, n - 8)
+        return ((w0 | w1) & 0x8080808080808080u64) == 0
+    }
+    if n >= 4 {
+        let w0: u32 = list.word_le(b, 0)
+        let w1: u32 = list.word_le(b, n - 4)
+        return ((w0 | w1) & 0x80808080u32) == 0
+    }
+    if n == 0 {
         return true
     }
-    let last = n - 8
-    let mut bits: u64 = list.word_le(b, last)
-    let mut i = 0u64
-    while i < last {
-        bits |= list.word_le(b, i)
-        i += 8
-    }
-    bits & 0x8080808080808080 == 0
+    ((b[0] | b[n >> 1] | b[n - 1]) & 0x80u8) == 0
 }
 
-fn bytes_to_utf8_string(b: Bytes) -> Result[String, Error] {
-    match string.view_utf8(b) {
-        Some(s) => Ok(string.from(s)),
-        None => Error(InvalidTlv),
-    }
-}
-
-fn bytes_to_ascii_string(b: Bytes) -> Result[String, Error] {
-    if !is_ascii_bytes(b) {
-        return Error(InvalidTlv)
-    }
-    bytes_to_utf8_string(b)
+fn is_valid_utf8_bytes(b: Bytes) -> bool noalloc {
+    is_ascii_bytes(b) || string.is_utf8(b)
 }

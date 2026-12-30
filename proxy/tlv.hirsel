@@ -88,179 +88,250 @@ pub fn ssl_flags_from_byte(byte: u8) -> Result[SslFlags, Error] noalloc {
     ))
 }
 
+/// Returns the typed PP2_TYPE_SSL client flags from an SslView.
+pub fn ssl_flags(ssl: SslView) -> SslFlags noalloc {
+    ssl.flags
+}
+
+/// Returns the PP2_TYPE_SSL verify status word (0 means verified).
+pub fn ssl_verify(ssl: SslView) -> u32 noalloc {
+    ssl.verify
+}
+
 /// Reports whether PP2_CLIENT_SSL (0x01) is set.
-pub fn ssl_has_tls(ssl: SslInfo) -> bool noalloc {
+pub fn ssl_has_tls(ssl: SslView) -> bool noalloc {
     ssl.flags.tls
 }
 
 /// Reports whether PP2_CLIENT_CERT_CONN (0x02) is set.
-pub fn ssl_has_cert_conn(ssl: SslInfo) -> bool noalloc {
+pub fn ssl_has_cert_conn(ssl: SslView) -> bool noalloc {
     ssl.flags.cert_in_conn
 }
 
 /// Reports whether PP2_CLIENT_CERT_SESS (0x04) is set.
-pub fn ssl_has_cert_sess(ssl: SslInfo) -> bool noalloc {
+pub fn ssl_has_cert_sess(ssl: SslView) -> bool noalloc {
     ssl.flags.cert_in_sess
 }
 
 /// Reports whether TLS was used, a client certificate was presented (in the
 /// connection or session), and certificate verification succeeded (verify == 0).
-pub fn ssl_verified(ssl: SslInfo) -> bool noalloc {
+pub fn ssl_verified(ssl: SslView) -> bool noalloc {
     ssl.flags.tls && (ssl.flags.cert_in_conn || ssl.flags.cert_in_sess) && ssl.verify == 0
 }
 
-/// Finds the first PP2_TYPE_ALPN value in tlvs.
-pub fn find_alpn(tlvs: List[Tlv]) -> Option[Bytes] {
-    for tlv in tlvs {
-        if let Alpn(v) = tlv {
-            return Some(clone(v))
+fn find_tlv_bytes(wire: Bytes, target: u8) -> Option[View[Bytes]] in wire noalloc {
+    let end = list.len(wire)
+    let mut at = 0u64
+    while end - at >= 3 {
+        let kind = wire[at]
+        let val_len: u64 = int.widen((list.word_be(wire, at + 1) : u16))
+        let val_start = at + 3
+        if val_len > end - val_start {
+            return None
         }
+        if kind == target {
+            return Some(list.slice(wire, val_start, val_start + val_len))
+        }
+        at = val_start + val_len
     }
     None
 }
 
-/// Finds the first PP2_TYPE_AUTHORITY value in tlvs.
-pub fn find_authority(tlvs: List[Tlv]) -> Option[String] {
-    for tlv in tlvs {
-        if let Authority(v) = tlv {
-            return Some(string.from(v))
-        }
+fn find_tlv_string(wire: Bytes, target: u8) -> Option[View[String]] in wire noalloc {
+    let Some(val) = find_tlv_bytes(wire, target) else {
+        return None
     }
-    None
+    string.view_utf8(val)
 }
 
-/// Finds the first PP2_TYPE_UNIQUE_ID value in tlvs.
-pub fn find_unique_id(tlvs: List[Tlv]) -> Option[Bytes] {
-    for tlv in tlvs {
-        if let UniqueId(v) = tlv {
-            return Some(clone(v))
-        }
-    }
-    None
+/// Finds the first PP2_TYPE_ALPN value in tlvs as a zero-copy view.
+pub fn find_alpn(tlvs: V2Tlvs) -> Option[View[Bytes]] in tlvs noalloc {
+    find_tlv_bytes(tlvs.wire, TLV_ALPN)
 }
 
-/// Finds the first PP2_TYPE_NETNS value in tlvs.
-pub fn find_netns(tlvs: List[Tlv]) -> Option[String] {
-    for tlv in tlvs {
-        if let NetNs(v) = tlv {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_TYPE_AUTHORITY value in tlvs as a zero-copy view.
+pub fn find_authority(tlvs: V2Tlvs) -> Option[View[String]] in tlvs noalloc {
+    find_tlv_string(tlvs.wire, TLV_AUTHORITY)
 }
 
-/// Finds the first PP2_TYPE_SSL value in tlvs.
-pub fn find_ssl(tlvs: List[Tlv]) -> Option[SslInfo] {
-    for tlv in tlvs {
-        if let Ssl(info) = tlv {
-            return Some(clone(info))
-        }
-    }
-    None
+/// Finds the first PP2_TYPE_UNIQUE_ID value in tlvs as a zero-copy view.
+pub fn find_unique_id(tlvs: V2Tlvs) -> Option[View[Bytes]] in tlvs noalloc {
+    find_tlv_bytes(tlvs.wire, TLV_UNIQUE_ID)
 }
 
-/// Finds the first UnknownTlv matching kind in tlvs.
-pub fn find_unknown_tlv(tlvs: List[Tlv], kind: u8) -> Option[Bytes] {
-    for tlv in tlvs {
-        if let UnknownTlv(t, v) = tlv {
-            if t == kind {
-                return Some(clone(v))
-            }
-        }
-    }
-    None
+/// Finds the first PP2_TYPE_NETNS value in tlvs as a zero-copy view.
+pub fn find_netns(tlvs: V2Tlvs) -> Option[View[String]] in tlvs noalloc {
+    find_tlv_string(tlvs.wire, TLV_NETNS)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_VERSION string in ssl.sub_tlvs.
-pub fn find_ssl_version(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslVersion(v) = sub {
-            return Some(string.from(v))
-        }
+/// Finds the first PP2_TYPE_SSL value in tlvs as a zero-copy view.
+pub fn find_ssl(tlvs: V2Tlvs) -> Option[SslView] in tlvs noalloc {
+    let Some(val) = find_tlv_bytes(tlvs.wire, TLV_SSL) else {
+        return None
     }
-    None
+    let n = list.len(val)
+    if n < 5 {
+        return None
+    }
+    let Ok(flags) = ssl_flags_from_byte(val[0]) else {
+        return None
+    }
+    let verify: u32 = list.word_be(val, 1)
+    Some(SslView(flags: flags, verify: verify, sub_wire: list.slice(val, 5, n)))
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_CN string in ssl.sub_tlvs.
-pub fn find_ssl_cn(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslCn(v) = sub {
-            return Some(string.from(v))
-        }
+/// Finds the first unregistered TLV matching kind in tlvs as a zero-copy view.
+pub fn find_unknown_tlv(tlvs: V2Tlvs, kind: u8) -> Option[View[Bytes]] in tlvs noalloc {
+    if is_registered_tlv_type(kind) {
+        return None
     }
-    None
+    find_tlv_bytes(tlvs.wire, kind)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_CIPHER string in ssl.sub_tlvs.
-pub fn find_ssl_cipher(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslCipher(v) = sub {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_VERSION string in ssl as a zero-copy view.
+pub fn find_ssl_version(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_VERSION)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_SIG_ALG string in ssl.sub_tlvs.
-pub fn find_ssl_sig_alg(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslSigAlg(v) = sub {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_CN string in ssl as a zero-copy view.
+pub fn find_ssl_cn(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_CN)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_KEY_ALG string in ssl.sub_tlvs.
-pub fn find_ssl_key_alg(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslKeyAlg(v) = sub {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_CIPHER string in ssl as a zero-copy view.
+pub fn find_ssl_cipher(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_CIPHER)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_GROUP string in ssl.sub_tlvs.
-pub fn find_ssl_group(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslGroup(v) = sub {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_SIG_ALG string in ssl as a zero-copy view.
+pub fn find_ssl_sig_alg(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_SIG_ALG)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_SIG_SCHEME string in ssl.sub_tlvs.
-pub fn find_ssl_sig_scheme(ssl: SslInfo) -> Option[String] {
-    for sub in ssl.sub_tlvs {
-        if let SslSigScheme(v) = sub {
-            return Some(string.from(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_KEY_ALG string in ssl as a zero-copy view.
+pub fn find_ssl_key_alg(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_KEY_ALG)
 }
 
-/// Finds the first PP2_SUBTYPE_SSL_CLIENT_CERT DER bytes in ssl.sub_tlvs.
-pub fn find_ssl_client_cert(ssl: SslInfo) -> Option[Bytes] {
-    for sub in ssl.sub_tlvs {
-        if let SslClientCert(v) = sub {
-            return Some(clone(v))
-        }
-    }
-    None
+/// Finds the first PP2_SUBTYPE_SSL_GROUP string in ssl as a zero-copy view.
+pub fn find_ssl_group(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_GROUP)
 }
 
-fn parse_tlvs(
-    mut out: List[Tlv],
+/// Finds the first PP2_SUBTYPE_SSL_SIG_SCHEME string in ssl as a zero-copy view.
+pub fn find_ssl_sig_scheme(ssl: SslView) -> Option[View[String]] in ssl noalloc {
+    find_tlv_string(ssl.sub_wire, TLV_SUBTYPE_SSL_SIG_SCHEME)
+}
+
+/// Finds the first PP2_SUBTYPE_SSL_CLIENT_CERT DER bytes in ssl as a zero-copy view.
+pub fn find_ssl_client_cert(ssl: SslView) -> Option[View[Bytes]] in ssl noalloc {
+    find_tlv_bytes(ssl.sub_wire, TLV_SUBTYPE_SSL_CLIENT_CERT)
+}
+
+fn owned_validated_string(b: Bytes) -> String {
+    match string.view_utf8(b) {
+        Some(s) => string.from(s),
+        None => string.new(),
+    }
+}
+
+/// Materializes an SslView into an owned SslInfo.
+pub fn decode_ssl_info(ssl: SslView) -> SslInfo {
+    decode_ssl_sub_tlvs(ssl.flags, ssl.verify, ssl.sub_wire)
+}
+
+fn decode_ssl_sub_tlvs(flags: SslFlags, verify: u32, sub_wire: Bytes) -> SslInfo {
+    let n = list.len(sub_wire)
+    let mut sub_tlvs: List[SslSubTlv] = list.new()
+    let mut at = 0u64
+    while n - at >= 3 {
+        let sub_kind = sub_wire[at]
+        let sub_len: u64 = int.widen((list.word_be(sub_wire, at + 1) : u16))
+        let sub_start = at + 3
+        if sub_len > n - sub_start {
+            break
+        }
+        let sub_val = list.slice(sub_wire, sub_start, sub_start + sub_len)
+        let sub: SslSubTlv = match sub_kind {
+            0x21 => SslVersion(owned_validated_string(sub_val)),
+            0x22 => SslCn(owned_validated_string(sub_val)),
+            0x23 => SslCipher(owned_validated_string(sub_val)),
+            0x24 => SslSigAlg(owned_validated_string(sub_val)),
+            0x25 => SslKeyAlg(owned_validated_string(sub_val)),
+            0x26 => SslGroup(owned_validated_string(sub_val)),
+            0x27 => SslSigScheme(owned_validated_string(sub_val)),
+            0x28 => SslClientCert(clone(sub_val)),
+            _ => SslUnknown(sub_kind, clone(sub_val)),
+        }
+        list.push(mut sub_tlvs, take sub)
+        at = sub_start + sub_len
+    }
+    SslInfo(flags: flags, verify: verify, sub_tlvs: take sub_tlvs)
+}
+
+/// Materializes all non-CRC32C TLVs in tlvs into an owned list.
+pub fn decode_tlvs(tlvs: V2Tlvs) -> List[Tlv] {
+    decode_tlv_wire(tlvs.wire)
+}
+
+fn decode_tlv_wire(wire: Bytes) -> List[Tlv] {
+    let end = list.len(wire)
+    let mut out: List[Tlv] = list.new()
+    let mut at = 0u64
+    while end - at >= 3 {
+        let kind = wire[at]
+        let val_len: u64 = int.widen((list.word_be(wire, at + 1) : u16))
+        let val_start = at + 3
+        if val_len > end - val_start {
+            break
+        }
+        let val = list.slice(wire, val_start, val_start + val_len)
+        let decoded: Tlv = match kind {
+            0x01 => Alpn(clone(val)),
+            0x02 => Authority(owned_validated_string(val)),
+            0x04 => Noop(clone(val)),
+            0x05 => UniqueId(clone(val)),
+            0x20 => {
+                let Ok(flags) = ssl_flags_from_byte(val[0]) else {
+                    break
+                }
+                let verify: u32 = list.word_be(val, 1)
+                Ssl(decode_ssl_sub_tlvs(flags, verify, list.slice(val, 5, val_len)))
+            },
+            0x30 => NetNs(owned_validated_string(val)),
+            _ => UnknownTlv(kind, clone(val)),
+        }
+        list.push(mut out, take decoded)
+        at = val_start + val_len
+    }
+    take out
+}
+
+/// Validates and packs structured TLVs into a single contiguous V2Tlvs block.
+pub fn v2_tlvs(tlvs: List[Tlv]) -> Result[V2Tlvs, Error] {
+    if list.is_empty(tlvs) {
+        return Ok(v2_tlvs_empty())
+    }
+    let total = measure_and_validate_tlvs(tlvs)?
+    if total > 65535 {
+        return Error(LimitExceeded)
+    }
+    let mut out: Bytes = list.filled(total, 0u8)
+    let _ = write_tlvs_into(mut out, 0, tlvs)
+    Ok(V2Tlvs(wire: take out))
+}
+
+/// Validates all top-level and nested SSL TLVs without allocating.
+/// Returns Ok(Some(crc_tlv_offset)) if a valid CRC32C TLV was present, or Ok(None).
+fn validate_tlvs(
     header_bytes: Bytes,
     start: u64,
     limits: Limits,
-) -> Result[bool, Error] {
+) -> Result[Option[u64], Error] noalloc {
     let end = list.len(header_bytes)
     let mut at = start
     let mut tlv_count: u64 = 0
-    let mut saw_crc = false
+    let mut crc_offset: Option[u64] = None
     while at < end {
         if end - at < 3 {
             return Error(Truncated)
@@ -280,10 +351,10 @@ fn parse_tlvs(
         }
         tlv_count += 1
         if kind == TLV_CRC32C {
-            if saw_crc || val_len != 4 {
+            if crc_offset != None || val_len != 4 {
                 return Error(InvalidTlv)
             }
-            saw_crc = true
+            crc_offset = Some(at)
             let expected: u32 = list.word_be(header_bytes, val_start)
             let computed = compute_v2_crc32c(header_bytes, val_start)?
             if computed != expected {
@@ -292,35 +363,62 @@ fn parse_tlvs(
             at = val_start + val_len
             continue
         }
-        let val = list.slice(header_bytes, val_start, val_start + val_len)
-        let decoded: Tlv = match kind {
-            0x01 => Alpn(clone(val)),
-            0x02 => Authority(bytes_to_utf8_string(val)?),
-            0x04 => Noop(clone(val)),
-            0x05 => {
-                if val_len > MAX_UNIQUE_ID_LEN {
-                    return Error(InvalidTlv)
-                }
-                UniqueId(clone(val))
-            },
-            0x20 => Ssl(parse_ssl_tlv(val, mut tlv_count, limits)?),
-            0x30 => NetNs(bytes_to_ascii_string(val)?),
-            _ => UnknownTlv(kind, clone(val)),
+        if kind == TLV_AUTHORITY {
+            let val = list.slice(header_bytes, val_start, val_start + val_len)
+            if !is_valid_utf8_bytes(val) {
+                return Error(InvalidTlv)
+            }
+        } else if kind == TLV_UNIQUE_ID {
+            if val_len > MAX_UNIQUE_ID_LEN {
+                return Error(InvalidTlv)
+            }
+        } else if kind == TLV_SSL {
+            let val = list.slice(header_bytes, val_start, val_start + val_len)
+            validate_ssl_tlv(val, mut tlv_count, limits)?
+        } else if kind == TLV_NETNS {
+            let val = list.slice(header_bytes, val_start, val_start + val_len)
+            if !is_ascii_bytes(val) {
+                return Error(InvalidTlv)
+            }
         }
-        list.push(mut out, take decoded)
         at = val_start + val_len
     }
-    Ok(saw_crc)
+    Ok(crc_offset)
 }
 
-fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslInfo, Error] {
+fn validate_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[(), Error] noalloc {
     let n = list.len(val)
     if n < 5 {
         return Error(InvalidTlv)
     }
-    let flags = ssl_flags_from_byte(val[0])?
-    let verify: u32 = list.word_be(val, 1)
-    let mut sub_tlvs: List[SslSubTlv] = list.new()
+    if (val[0] & 0xf8) != 0 {
+        return Error(InvalidTlv)
+    }
+    if n == 5 {
+        return Ok(())
+    }
+    // When every byte of the nested sub-TLV block is ASCII, every ASCII and
+    // UTF-8 sub-TLV value inside it is already valid, so only framing and
+    // limits need checking.
+    if is_ascii_bytes(list.slice(val, 5, n)) {
+        let mut at: u64 = 5
+        while at < n {
+            if n - at < 3 {
+                return Error(Truncated)
+            }
+            let sub_len: u64 = int.widen((list.word_be(val, at + 1) : u16))
+            let sub_start = at + 3
+            if sub_len > n - sub_start {
+                return Error(Truncated)
+            }
+            if tlv_count >= limits.max_tlvs || sub_len > limits.max_tlv_value_len {
+                return Error(LimitExceeded)
+            }
+            tlv_count += 1
+            at = sub_start + sub_len
+        }
+        return Ok(())
+    }
     let mut at: u64 = 5
     while at < n {
         if n - at < 3 {
@@ -340,102 +438,184 @@ fn parse_ssl_tlv(val: Bytes, mut tlv_count: u64, limits: Limits) -> Result[SslIn
             return Error(LimitExceeded)
         }
         tlv_count += 1
-        let sub_val = list.slice(val, sub_start, sub_start + sub_len)
-        let sub: SslSubTlv = match sub_kind {
-            0x21 => SslVersion(bytes_to_ascii_string(sub_val)?),
-            0x22 => SslCn(bytes_to_utf8_string(sub_val)?),
-            0x23 => SslCipher(bytes_to_ascii_string(sub_val)?),
-            0x24 => SslSigAlg(bytes_to_ascii_string(sub_val)?),
-            0x25 => SslKeyAlg(bytes_to_ascii_string(sub_val)?),
-            0x26 => SslGroup(bytes_to_ascii_string(sub_val)?),
-            0x27 => SslSigScheme(bytes_to_ascii_string(sub_val)?),
-            0x28 => SslClientCert(clone(sub_val)),
-            _ => SslUnknown(sub_kind, clone(sub_val)),
+        if sub_kind == TLV_SUBTYPE_SSL_CN {
+            let sub_val = list.slice(val, sub_start, sub_start + sub_len)
+            if !is_valid_utf8_bytes(sub_val) {
+                return Error(InvalidTlv)
+            }
+        } else if sub_kind == TLV_SUBTYPE_SSL_VERSION
+            || (sub_kind >= TLV_SUBTYPE_SSL_CIPHER && sub_kind <= TLV_SUBTYPE_SSL_SIG_SCHEME) {
+            let sub_val = list.slice(val, sub_start, sub_start + sub_len)
+            if !is_ascii_bytes(sub_val) {
+                return Error(InvalidTlv)
+            }
         }
-        list.push(mut sub_tlvs, take sub)
         at = sub_start + sub_len
     }
-    Ok(SslInfo(flags: flags, verify: verify, sub_tlvs: take sub_tlvs))
-}
-
-fn push_raw_tlv(mut out: Bytes, kind: u8, val: Bytes) -> Result[(), Error] {
-    let n = list.len(val)
-    if n > 65535 {
-        return Error(InvalidTlv)
-    }
-    list.push(mut out, kind)
-    list.put_word_be(mut out, (int.truncate(n) : u16))
-    list.append(mut out, val)
     Ok(())
 }
 
-/// Encodes all top-level non-CRC32C TLVs into out.
-fn encode_tlvs(mut out: Bytes, tlvs: List[Tlv]) -> Result[(), Error] {
+fn check_tlv_val_len(n: u64) -> Result[u64, Error] noalloc {
+    if n > 65535 {
+        return Error(InvalidTlv)
+    }
+    Ok(3 + n)
+}
+
+fn check_ascii_tlv_len(s: String) -> Result[u64, Error] noalloc {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    if !is_ascii_bytes(raw) || n > 65535 {
+        return Error(InvalidTlv)
+    }
+    Ok(3 + n)
+}
+
+/// Validates every TLV and nested SSL sub-TLV and returns their exact total wire length.
+fn measure_and_validate_tlvs(tlvs: List[Tlv]) -> Result[u64, Error] noalloc {
+    let mut total = 0u64
     for tlv in tlvs {
-        match tlv {
-            Alpn(b) => push_raw_tlv(mut out, TLV_ALPN, b)?,
-            Authority(s) => push_raw_tlv(mut out, TLV_AUTHORITY, string.as_bytes(s))?,
-            Noop(b) => push_raw_tlv(mut out, TLV_NOOP, b)?,
+        let step = match tlv {
+            Alpn(b) => check_tlv_val_len(list.len(b))?,
+            Authority(s) => check_tlv_val_len(string.byte_len(s))?,
+            Noop(b) => check_tlv_val_len(list.len(b))?,
             UniqueId(b) => {
-                if list.len(b) > MAX_UNIQUE_ID_LEN {
+                let n = list.len(b)
+                if n > MAX_UNIQUE_ID_LEN {
                     return Error(InvalidTlv)
                 }
-                push_raw_tlv(mut out, TLV_UNIQUE_ID, b)?
+                3 + n
             },
             Ssl(info) => {
-                let ssl_bytes = encode_ssl_tlv(info)?
-                push_raw_tlv(mut out, TLV_SSL, ssl_bytes)?
-            },
-            NetNs(s) => {
-                let raw = string.as_bytes(s)
-                if !is_ascii_bytes(raw) {
+                let mut body = 5u64
+                for sub in info.sub_tlvs {
+                    let sub_step = match sub {
+                        SslVersion(s)
+                            | SslCipher(s)
+                            | SslSigAlg(s)
+                            | SslKeyAlg(s)
+                            | SslGroup(s)
+                            | SslSigScheme(s) => check_ascii_tlv_len(s)?,
+                        SslCn(s) => check_tlv_val_len(string.byte_len(s))?,
+                        SslClientCert(b) => check_tlv_val_len(list.len(b))?,
+                        SslUnknown(kind, b) => {
+                            if is_registered_ssl_sub_tlv_type(kind) {
+                                return Error(InvalidTlv)
+                            }
+                            check_tlv_val_len(list.len(b))?
+                        },
+                    }
+                    body += sub_step
+                }
+                if body > 65535 {
                     return Error(InvalidTlv)
                 }
-                push_raw_tlv(mut out, TLV_NETNS, raw)?
+                3 + body
             },
+            NetNs(s) => check_ascii_tlv_len(s)?,
             UnknownTlv(kind, b) => {
                 if is_registered_tlv_type(kind) {
                     return Error(InvalidTlv)
                 }
-                push_raw_tlv(mut out, kind, b)?
+                check_tlv_val_len(list.len(b))?
             },
         }
+        total += step
     }
-    Ok(())
+    Ok(total)
 }
 
-fn encode_ssl_tlv(info: SslInfo) -> Result[Bytes, Error] {
-    let mut out: Bytes = list.with_capacity(5)
-    list.push(mut out, ssl_flags_to_byte(info.flags))
-    list.put_word_be(mut out, info.verify)
-    for sub in info.sub_tlvs {
-        match sub {
-            SslVersion(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_VERSION, s)?,
-            SslCn(s) => push_raw_tlv(mut out, TLV_SUBTYPE_SSL_CN, string.as_bytes(s))?,
-            SslCipher(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_CIPHER, s)?,
-            SslSigAlg(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_SIG_ALG, s)?,
-            SslKeyAlg(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_KEY_ALG, s)?,
-            SslGroup(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_GROUP, s)?,
-            SslSigScheme(s) => push_ascii_sub_tlv(mut out, TLV_SUBTYPE_SSL_SIG_SCHEME, s)?,
-            SslClientCert(b) => push_raw_tlv(mut out, TLV_SUBTYPE_SSL_CLIENT_CERT, b)?,
-            SslUnknown(kind, b) => {
-                if is_registered_ssl_sub_tlv_type(kind) {
-                    return Error(InvalidTlv)
+fn write_raw_tlv(mut out: Bytes, at: u64, kind: u8, val: Bytes) -> u64 noalloc {
+    let n = list.len(val)
+    out[at] = kind
+    list.set_word_be(mut out, at + 1, (int.truncate(n) : u16))
+    if n > 0 {
+        list.copy_from_slice(mut out, at + 3, val)
+    }
+    at + 3 + n
+}
+
+/// Writes pre-validated TLVs directly into out starting at offset start.
+fn write_tlvs_into(mut out: Bytes, start: u64, tlvs: List[Tlv]) -> u64 noalloc {
+    let mut at = start
+    for tlv in tlvs {
+        at = match tlv {
+            Alpn(b) => write_raw_tlv(mut out, at, TLV_ALPN, b),
+            Authority(s) => write_raw_tlv(mut out, at, TLV_AUTHORITY, string.as_bytes(s)),
+            Noop(b) => write_raw_tlv(mut out, at, TLV_NOOP, b),
+            UniqueId(b) => write_raw_tlv(mut out, at, TLV_UNIQUE_ID, b),
+            Ssl(info) => {
+                let hdr_at = at
+                out[hdr_at] = TLV_SSL
+                out[hdr_at + 3] = ssl_flags_to_byte(info.flags)
+                list.set_word_be(mut out, hdr_at + 4, info.verify)
+                let mut sub_at = hdr_at + 8
+                for sub in info.sub_tlvs {
+                    sub_at = match sub {
+                        SslVersion(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_VERSION,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslCn(s) => {
+                            write_raw_tlv(mut out, sub_at, TLV_SUBTYPE_SSL_CN, string.as_bytes(s))
+                        },
+                        SslCipher(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_CIPHER,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslSigAlg(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_SIG_ALG,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslKeyAlg(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_KEY_ALG,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslGroup(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_GROUP,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslSigScheme(s) => {
+                            write_raw_tlv(
+                                mut out,
+                                sub_at,
+                                TLV_SUBTYPE_SSL_SIG_SCHEME,
+                                string.as_bytes(s),
+                            )
+                        },
+                        SslClientCert(b) => {
+                            write_raw_tlv(mut out, sub_at, TLV_SUBTYPE_SSL_CLIENT_CERT, b)
+                        },
+                        SslUnknown(kind, b) => write_raw_tlv(mut out, sub_at, kind, b),
+                    }
                 }
-                push_raw_tlv(mut out, kind, b)?
+                let body_len = sub_at - (hdr_at + 3)
+                list.set_word_be(mut out, hdr_at + 1, (int.truncate(body_len) : u16))
+                sub_at
             },
+            NetNs(s) => write_raw_tlv(mut out, at, TLV_NETNS, string.as_bytes(s)),
+            UnknownTlv(kind, b) => write_raw_tlv(mut out, at, kind, b),
         }
     }
-    if list.len(out) > 65535 {
-        return Error(InvalidTlv)
-    }
-    Ok(take out)
-}
-
-fn push_ascii_sub_tlv(mut out: Bytes, kind: u8, s: String) -> Result[(), Error] {
-    let raw = string.as_bytes(s)
-    if !is_ascii_bytes(raw) {
-        return Error(InvalidTlv)
-    }
-    push_raw_tlv(mut out, kind, raw)
+    at
 }
